@@ -117,6 +117,29 @@ int main(void)
         assert(consume_events(&state,response));
         assert(state.ack==44);
     }
+    {
+        sparkles_sl_membership_request_t request={0};
+        static const char member[]=
+          "<llsd><map><key>group_id</key><uuid>12345678-1234-1234-1234-123456789abc</uuid>"
+          "<key>member_count</key><integer>1</integer><key>members</key><map>"
+          "<key>22345678-1234-1234-1234-123456789abc</key><map/>"
+          "</map></map></llsd>";
+        static const char partial[]=
+          "<llsd><map><key>group_id</key><uuid>12345678-1234-1234-1234-123456789abc</uuid>"
+          "<key>member_count</key><integer>2</integer><key>members</key><map>"
+          "<key>22345678-1234-1234-1234-123456789abc</key><map/>"
+          "</map></map></llsd>";
+        assert(sparkles_sl_uuid_parse("12345678-1234-1234-1234-123456789abc",request.group));
+        assert(sparkles_sl_uuid_parse("22345678-1234-1234-1234-123456789abc",request.visitor));
+        assert(membership_response(&state,member,sizeof member-1U,&request)==1);
+        assert(membership_response(&state,partial,sizeof partial-1U,&request)==-1);
+        request.visitor[0]^=1U;
+        assert(membership_response(&state,member,sizeof member-1U,&request)==0);
+        assert(membership_response(&state,partial,sizeof partial-1U,&request)==-1);
+        request.group[0]^=1U;
+        assert(membership_response(&state,member,sizeof member-1U,&request)==-1);
+        assert(membership_response(&state,"",0U,&request)==-1);
+    }
     assert(valid_cap_url("https://sim.example.com/cap/abc"));
     assert(!valid_cap_url("http://sim.example.com/cap/abc"));
     assert(!valid_cap_url("file:///etc/passwd"));
