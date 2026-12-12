@@ -402,10 +402,14 @@ static int membership_response(caps_state_t *state,const char *body,
     sparkles_sl_uuid_format(scratch,wanted_agent);
     root=llsd_map(body,length,&doc);
     if(!root)return -1;
-    if(!map_text(root,"agent_id",agent,sizeof agent) ||
-       !map_text(root,"group_id",group,sizeof group) ||
+    if(!map_text(root,"group_id",group,sizeof group) ||
        !map_text(root,"member_count",count_text,sizeof count_text) ||
-       strcmp(group,wanted_group)||strcmp(agent,wanted_agent))goto done;
+       strcmp(group,wanted_group))goto done;
+    /* GroupMemberData is correlated by its HTTP request and group UUID.
+     * Some simulator implementations omit agent_id; reject a mismatch if present. */
+    if(map_get(root,"agent_id") &&
+       (!map_text(root,"agent_id",agent,sizeof agent) ||
+        strcmp(agent,wanted_agent)))goto done;
     errno=0;
     member_count=strtol(count_text,&end,10);
     if(errno||end==count_text||*end||member_count<0||
@@ -431,8 +435,7 @@ static int membership_response(caps_state_t *state,const char *body,
         ++seen;
         node=value;
     }
-    if(found)answer=1;
-    else if((long)seen==member_count)answer=0;
+    if((long)seen==member_count)answer=found?1:0;
  done:
     xmlFreeDoc(doc);
     return answer;
@@ -497,6 +500,10 @@ static int negotiate(caps_state_t *state)
                   sizeof state->session_url) &&
          valid_cap_url(state->event_url) &&
          valid_cap_url(state->session_url);
+    if(okay && (!map_text(root,"GroupMemberData",state->member_url,
+                         sizeof state->member_url) ||
+                !valid_cap_url(state->member_url)))
+        state->member_url[0]=0;
 done:
     if(doc)xmlFreeDoc(doc);
     free(response);
