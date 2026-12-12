@@ -1,0 +1,9 @@
+# House Mei 0.1.0
+
+Independent Sparkles application module. ABI 1.5; no Core or SL transport changes.
+
+Source increment: configuration parser, explicit administrator/object-owner/operation/role policy, bounded in-memory request ledger, duplicate rejection, audit output and read-only /house_mei status. Configuration is disabled by default. Copy the sample configuration only under operator authorization. UUIDs must be canonical lowercase nonzero. Each kiosk pins both object and owner. Policies are explicit per administrator and operation; assign/remove additionally require a configured role UUID. No household values are supplied. The current policy requires the verified actor to be the object owner; visitor identities asserted by LSL are not accepted as authorization.
+
+SL v0.4.11 registers only sparkles.sl.group.start and sparkles.sl.notice.send in modules/sl/src/sl_module.c. Neither is a group administration service. The internal membership and invitation callbacks are not exported. Existing object dispatch is specific to HUD notices and signage. Consequently the private policy handler is not wired to live ingress, no SL administrative services are consumed, no administrative request is submitted, and no success can be reported. Role discovery, membership verification, invitation, role mutation, asynchronous timeout enforcement and post-action verification remain integration blockers. The timeout setting and monotonic transaction timestamp are stored but no pending operation is created. Ledger is bounded to 64 entries per activation and is not durable. No unauthenticated service is exposed to accept asserted identities.
+
+Offline verification: make test; make builds a standalone module binary. Neither command installs or activates the module. No operational configuration is included.

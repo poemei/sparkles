@@ -1,0 +1,170 @@
+#define _POSIX_C_SOURCE 200809L
+#include "house_mei.h"
+#include "stnlabz_abi/module.h"
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <ctype.h>
+#include <pthread.h>
+#include <time.h>
+
+#define HM_CONFIG "/opt/sparkles/modules/house_mei/house_mei.conf"
+typedef struct { char object[37],owner[37]; } kiosk;
+typedef struct { char admin[37],role[37]; hm_op op; } policy;
+typedef struct {
+ int enabled; unsigned timeout;
+ char group[37],admins[HM_LIMIT][37],roles[HM_LIMIT][37];
+ kiosk kiosks[HM_LIMIT]; policy rules[HM_LIMIT];
+ size_t na,nr,nk,np;
+} config;
+typedef struct { hm_request request; hm_reply reply; struct timespec began; } transaction;
+static config cfg;
+static transaction tx[HM_LIMIT];
+static size_t nt;
+static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+static const stnlabz_module_host_t *host;
+static const char *const ops[]={"membership","roles","member_roles","invite","assign","remove"};
+static int uuid(const char *s)
+{
+ if(!s||strlen(s)!=36||!strcmp(s,"00000000-0000-0000-0000-000000000000"))return 0;
+ for(size_t i=0;i<36;i++) {
+  if(i==8||i==13||i==18||i==23) {if(s[i]!='-')return 0;}
+  else if(!((s[i]>='0'&&s[i]<='9')||(s[i]>='a'&&s[i]<='f')))return 0;
+ }
+ return 1;
+}
+static int contains(char a[][37],size_t n,const char *s)
+{ for(size_t i=0;i<n;i++)if(!strcmp(a[i],s))return 1;return 0; }
+static int op_parse(const char *s,hm_op *op)
+{for(size_t i=0;i<6;i++)if(!strcmp(s,ops[i])){*op=(hm_op)i;return 1;}return 0;}
+static int config_read(FILE *f,config *out)
+{
+ char line[256]; config c={0}; int en=0,to=0;
+ c.timeout=30;
+ while(fgets(line,sizeof line,f)){
+  char *v,*a,*b; size_t n=strlen(line);
+  if(n==sizeof line-1&&line[n-1]!='\n')return 0;
+  line[strcspn(line,"\r\n")]=0;
+  if(!line[0]||line[0]=='#')continue;
+  v=strchr(line,'=');if(!v)return 0;*v++=0;
+  if(!strcmp(line,"enabled")){if(en++|| (strcmp(v,"0")&&strcmp(v,"1")))return 0;c.enabled=*v=='1';}
+  else if(!strcmp(line,"timeout_seconds")){
+   char *end; unsigned long x=strtoul(v,&end,10);
+   if(to++||!*v||*end||x<1||x>300)return 0;
+   c.timeout=(unsigned)x;
+  }else if(!strcmp(line,"group")){
+   if(c.group[0]||!uuid(v))return 0;
+   strcpy(c.group,v);
+  }else if(!strcmp(line,"admin")){
+   if(!uuid(v)||c.na==HM_LIMIT||contains(c.admins,c.na,v))return 0;
+   strcpy(c.admins[c.na++],v);
+  }else if(!strcmp(line,"role")){
+   if(!uuid(v)||c.nr==HM_LIMIT||contains(c.roles,c.nr,v))return 0;
+   strcpy(c.roles[c.nr++],v);
+  }else if(!strcmp(line,"kiosk")){
+   a=strchr(v,',');if(!a)return 0;*a++=0;
+   if(!uuid(v)||!uuid(a)||c.nk==HM_LIMIT)return 0;
+   for(size_t i=0;i<c.nk;i++)if(!strcmp(c.kiosks[i].object,v))return 0;
+   strcpy(c.kiosks[c.nk].object,v);strcpy(c.kiosks[c.nk++].owner,a);
+  }else if(!strcmp(line,"allow")){
+   a=strchr(v,',');if(!a)return 0;*a++=0;
+   b=strchr(a,',');if(!b)return 0;*b++=0;
+   if(!uuid(v)||c.np==HM_LIMIT||!op_parse(a,&c.rules[c.np].op))return 0;
+   if(c.rules[c.np].op==HM_ASSIGN||c.rules[c.np].op==HM_REMOVE){
+    if(!uuid(b))return 0;
+   }else if(strcmp(b,"-"))return 0;
+   strcpy(c.rules[c.np].admin,v);strcpy(c.rules[c.np++].role,b);
+  }else return 0;
+ }
+ if(ferror(f))return 0;
+ for(size_t i=0;i<c.np;i++)
+  if(!contains(c.admins,c.na,c.rules[i].admin)||
+     (strcmp(c.rules[i].role,"-")&&!contains(c.roles,c.nr,c.rules[i].role)))return 0;
+ *out=c;return 1;
+}
+static int authorized(config *c,const hm_request *r)
+{
+ if(!c->enabled||!uuid(c->group)||r->operation<HM_MEMBERSHIP||r->operation>HM_REMOVE||
+    !uuid(r->object)||!uuid(r->owner)||!uuid(r->actor)||!uuid(r->target)||
+    strcmp(r->actor,r->owner)||!contains(c->admins,c->na,r->actor))return 0;
+ size_t i;for(i=0;i<c->nk;i++)if(!strcmp(c->kiosks[i].object,r->object)&&!strcmp(c->kiosks[i].owner,r->owner))break;
+ if(i==c->nk)return 0;
+ if(r->operation==HM_ASSIGN||r->operation==HM_REMOVE){
+  if(!uuid(r->role)||!contains(c->roles,c->nr,r->role))return 0;
+ }else if(strcmp(r->role,"-"))return 0;
+ for(i=0;i<c->np;i++)if(c->rules[i].op==r->operation&&
+  !strcmp(c->rules[i].admin,r->actor)&&!strcmp(c->rules[i].role,r->role))return 1;
+ return 0;
+}
+static void result(hm_reply *r,hm_state state,const char *detail)
+{r->state=state;snprintf(r->detail,sizeof r->detail,"%s",detail);}
+static int valid_id(const char *id)
+{size_t n=strlen(id);if(!n||n>64)return 0;for(size_t i=0;i<n;i++)if(!isalnum((unsigned char)id[i])&&id[i]!='-'&&id[i]!='_')return 0;return 1;}
+/* No ingress service is registered: SL 0.4.11 does not expose verified
+ * application object dispatch or executive administration contracts.
+ * Never accept UUID assertions through an unauthenticated ABI buffer. */
+static void evaluate_verified(const hm_request *r,hm_reply *out)
+{
+ result(out,HM_RECEIVED,"request received");
+ if(!valid_id(r->id)||!authorized(&cfg,r)){
+  result(out,HM_FAILED,"authorization denied");return;
+ }
+ for(size_t i=0;i<nt;i++)if(!strcmp(tx[i].request.id,r->id)&&
+  !strcmp(tx[i].request.object,r->object)){
+  result(out,HM_FAILED,"duplicate request");return;
+ }
+ if(nt==HM_LIMIT){result(out,HM_FAILED,"transaction ledger full");return;}
+ transaction *t=&tx[nt++];t->request=*r;
+ result(&t->reply,HM_AUTHORIZED,"authorized");
+ if(clock_gettime(CLOCK_MONOTONIC,&t->began)!=0)
+  result(&t->reply,HM_FAILED,"clock unavailable");
+ else result(&t->reply,HM_UNVERIFIED,"SL executive service unavailable; no request submitted");
+ *out=t->reply;
+ fprintf(stderr,"[HOUSE_MEI] operation=%s state=%d request=%s\n",ops[r->operation],out->state,r->id);
+}
+static stnlabz_module_result_t status(const stnlabz_module_command_t *cmd,
+ stnlabz_module_command_reply_fn reply,void *ctx,void *unused)
+{
+ (void)unused;
+ if(!cmd||!reply||!memchr(cmd->arguments,0,sizeof cmd->arguments)||strcmp(cmd->arguments,"status"))
+  return STNLABZ_MODULE_ERR_INVALID_ARGUMENT;
+ pthread_mutex_lock(&lock);
+ int enabled=cfg.enabled;
+ pthread_mutex_unlock(&lock);
+ return reply(ctx,enabled?"House Mei configured enabled; SL administrative integration unavailable.":"House Mei disabled; no administrative actions permitted.")?STNLABZ_MODULE_OK:STNLABZ_MODULE_ERR_INVALID_STATE;
+}
+static stnlabz_module_result_t qualify(stnlabz_module_qualification_result_t *q)
+{
+ if(!q)return STNLABZ_MODULE_ERR_INVALID_ARGUMENT;
+ memset(q,0,sizeof *q);
+ const char *bad[]={"","x","00000000-0000-0000-0000-000000000000","AAAAAAAA-aaaa-aaaa-aaaa-aaaaaaaaaaaa","11111111-1111-1111-1111-11111111111","111111111111-1111-1111-111111111111","11111111-1111-1111-1111-11111111111z"};
+#define CHECK(x) do{q->tests_executed++;if(x)q->tests_passed++;}while(0)
+ for(size_t i=0;i<sizeof bad/sizeof bad[0];i++)CHECK(!uuid(bad[i]));
+ CHECK(uuid("11111111-1111-1111-1111-111111111111"));
+ CHECK(!valid_id("bad id"));CHECK(valid_id("request-1"));
+ config c={0};hm_request r={0};CHECK(!authorized(&c,&r));
+ hm_op op;CHECK(!op_parse("unknown",&op));CHECK(op_parse("assign",&op)&&op==HM_ASSIGN);
+#undef CHECK
+ q->tests_failed=q->tests_executed-q->tests_passed;
+ q->negative_test_executed=1;q->negative_test_passed=q->tests_failed==0;
+ return q->tests_failed?STNLABZ_MODULE_ERR_QUALIFICATION:STNLABZ_MODULE_OK;
+}
+static stnlabz_module_result_t start(const stnlabz_module_host_t *h)
+{
+ if(!h||!h->register_command||!h->unregister_command||!h->invoke_service)return STNLABZ_MODULE_ERR_INVALID_ARGUMENT;
+ FILE *f=fopen(HM_CONFIG,"r");config c={0};
+ if(f){if(!config_read(f,&c))memset(&c,0,sizeof c);fclose(f);}
+ cfg=c;nt=0;memset(tx,0,sizeof tx);
+ /* Keep the application policy handler private until authenticated ingress exists. */
+ (void)evaluate_verified;
+ if(!h->register_command("house_mei",status,NULL))return STNLABZ_MODULE_ERR_START_FAILED;
+ host=h;return STNLABZ_MODULE_OK;
+}
+static stnlabz_module_result_t stop(void)
+{
+ if(!host||!host->unregister_command("house_mei",NULL))return STNLABZ_MODULE_ERR_STOP_FAILED;
+ pthread_mutex_lock(&lock);host=NULL;memset(&cfg,0,sizeof cfg);memset(tx,0,sizeof tx);nt=0;pthread_mutex_unlock(&lock);
+ return STNLABZ_MODULE_OK;
+}
+static const stnlabz_module_descriptor_t descriptor={"house_mei","House Mei Administration",0,1,0,STNLABZ_MODULE_API_MAJOR,STNLABZ_MODULE_API_MINOR,qualify,start,stop};
+const stnlabz_module_descriptor_t *stnlabz_module_get_descriptor(void){return &descriptor;}
