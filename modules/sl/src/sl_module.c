@@ -28,7 +28,7 @@
  * use the next higher, policy-compliant release boundary. */
 #define SL_MAJOR 0U
 #define SL_MINOR 4U
-#define SL_PATCH 15U
+#define SL_PATCH 16U
 
 #define SL_INBOUND_CAP 128U
 #define SL_OUTBOUND_CAP 32U
@@ -90,6 +90,50 @@ static stnlabz_module_result_t membership_service(
  return STNLABZ_MODULE_OK;
 }
 
+
+typedef struct {char group[37],target[37];unsigned timeout;} sl_invite_query_t;
+static stnlabz_module_result_t invite_service(const void *input,size_t size,void *output,size_t capacity,size_t *used,void *unused)
+{
+ const sl_invite_query_t *in=input;int *out=output;
+ sl_member_answer_t member={0};size_t got=0;
+ sparkles_sl_im_reply_t action={0};
+ (void)unused;if(used)*used=0;
+ if(!in||size!=sizeof *in||!out||capacity<sizeof *out)return STNLABZ_MODULE_ERR_INVALID_ARGUMENT;
+ stnlabz_module_result_t rc=membership_service(input,size,&member,sizeof member,&got,NULL);
+ if(rc!=STNLABZ_MODULE_OK||got!=sizeof member)return STNLABZ_MODULE_ERR_INVALID_STATE;
+ *out=member.membership;
+ if(member.membership==0){
+  if(!sparkles_sl_uuid_parse(in->group,action.recipient)||!sparkles_sl_uuid_parse(in->target,action.visitor))return STNLABZ_MODULE_ERR_INVALID_ARGUMENT;
+  action.invite_group=1U;
+  pthread_mutex_lock(&qlock);
+  if(!atomic_load(&stopping)&&atomic_load(&sl_present)&&out_count<SL_OUTBOUND_CAP){
+   outbound[out_tail]=action;out_tail=(out_tail+1U)%SL_OUTBOUND_CAP;++out_count;*out=2;
+  }else *out=-1;
+  pthread_mutex_unlock(&qlock);
+ }
+ if(used)*used=sizeof *out;
+ return STNLABZ_MODULE_OK;
+}
+
+static stnlabz_module_result_t application_notify(const void *input,size_t size,void *output,size_t capacity,size_t *used,void *unused)
+{
+ struct notification {char target[37],text[400];};
+ const struct notification *in=input;
+ sparkles_sl_im_reply_t action={0};int *out=output;unsigned char zero[16]={0};
+ (void)unused;if(used)*used=0;
+ if(!application_context||!in||size!=sizeof *in||!out||capacity<sizeof *out||
+    !memchr(in->target,0,sizeof in->target)||!memchr(in->text,0,sizeof in->text)||!in->text[0]||
+    !sparkles_sl_uuid_parse(in->target,action.recipient)||!memcmp(action.recipient,zero,16))
+  return STNLABZ_MODULE_ERR_INVALID_ARGUMENT;
+ memcpy(action.conversation,action.recipient,16);
+ snprintf(action.text,sizeof action.text,"%s",in->text);
+ pthread_mutex_lock(&qlock);
+ *out=0;
+ if(!atomic_load(&stopping)&&out_count<SL_OUTBOUND_CAP){
+  outbound[out_tail]=action;out_tail=(out_tail+1U)%SL_OUTBOUND_CAP;++out_count;*out=1;
+ }
+ pthread_mutex_unlock(&qlock);if(used)*used=sizeof *out;return STNLABZ_MODULE_OK;
+}
 
 typedef struct {char group[37];unsigned timeout;} sl_roles_query_t;
 typedef struct {int status;char text[5000];} sl_roles_answer_t;
@@ -1225,6 +1269,31 @@ static stnlabz_module_result_t sl_start(const stnlabz_module_host_t *host)
         notice_service_registered=group_service_registered=0;module_host=NULL;
         return STNLABZ_MODULE_ERR_START_FAILED;
     }
+    if(!host->register_service("sparkles.sl.group.invite",invite_service,NULL)){
+        atomic_store(&stopping,1);
+        pthread_mutex_lock(&qlock);pthread_cond_broadcast(&ready);pthread_cond_broadcast(&member_ready);pthread_mutex_unlock(&qlock);
+        (void)pthread_join(worker,NULL);(void)pthread_join(dispatcher,NULL);(void)pthread_join(show_timer,NULL);
+        worker_started=dispatcher_started=show_timer_started=0;
+        (void)host->unregister_service("sparkles.sl.group.roles",NULL);
+        (void)host->unregister_service("sparkles.sl.group.membership",NULL);
+        (void)host->unregister_service(SPARKLES_SL_NOTICE_SEND_SERVICE,NULL);
+        (void)host->unregister_service(SPARKLES_SL_GROUP_START_SERVICE,NULL);
+        notice_service_registered=group_service_registered=0;module_host=NULL;
+        return STNLABZ_MODULE_ERR_START_FAILED;
+    }
+    if(!host->register_service("sparkles.sl.application.notify",application_notify,NULL)){
+        atomic_store(&stopping,1);
+        pthread_mutex_lock(&qlock);pthread_cond_broadcast(&ready);pthread_cond_broadcast(&member_ready);pthread_mutex_unlock(&qlock);
+        (void)pthread_join(worker,NULL);(void)pthread_join(dispatcher,NULL);(void)pthread_join(show_timer,NULL);
+        worker_started=dispatcher_started=show_timer_started=0;
+        (void)host->unregister_service("sparkles.sl.group.invite",NULL);
+        (void)host->unregister_service("sparkles.sl.group.roles",NULL);
+        (void)host->unregister_service("sparkles.sl.group.membership",NULL);
+        (void)host->unregister_service(SPARKLES_SL_NOTICE_SEND_SERVICE,NULL);
+        (void)host->unregister_service(SPARKLES_SL_GROUP_START_SERVICE,NULL);
+        notice_service_registered=group_service_registered=0;module_host=NULL;
+        return STNLABZ_MODULE_ERR_START_FAILED;
+    }
     fprintf(stderr,"[SL] native C grid/IM workers started; avatar presence not yet established\n");
     return STNLABZ_MODULE_OK;
 }
@@ -1245,6 +1314,8 @@ static stnlabz_module_result_t sl_stop(void)
     worker_started=dispatcher_started=show_timer_started=0;
     atomic_store(&sl_present,0);
     reset_queues(NULL);
+    if(module_host && !module_host->unregister_service("sparkles.sl.application.notify",NULL))return STNLABZ_MODULE_ERR_STOP_FAILED;
+    if(module_host && !module_host->unregister_service("sparkles.sl.group.invite",NULL))return STNLABZ_MODULE_ERR_STOP_FAILED;
     if(module_host && !module_host->unregister_service("sparkles.sl.group.roles",NULL))return STNLABZ_MODULE_ERR_STOP_FAILED;
     if(module_host && !module_host->unregister_service("sparkles.sl.group.membership",NULL))return STNLABZ_MODULE_ERR_STOP_FAILED;
     if(notice_service_registered && module_host) {

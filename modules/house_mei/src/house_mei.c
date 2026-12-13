@@ -198,6 +198,36 @@ typedef struct {
  char object[37],owner[37],id[65],operation[65],body[511];
 } sl_application_request_t;
 typedef struct { char text[5000]; } sl_application_reply_t;
+/* Public enrollment only from a configured administrator-owned kiosk.
+ * The touch target is asserted by that trusted script, not by simulator IM
+ * metadata. No public role mutations are enabled by this increment. */
+static void public_touch(const sl_application_request_t *in,sl_application_reply_t *out)
+{
+ struct {char group[37],target[37];unsigned timeout;} query={0};
+ struct {char target[37],text[400];} notification={0};
+ static struct {char target[37];time_t when;} recent[64];
+ static size_t next_recent;
+ size_t used=0;int answer=-1,queued=0;time_t now=time(NULL);
+ if(!cfg.enabled||!host||!uuid(cfg.group)||!uuid(in->owner)||!uuid(in->object)||
+    !uuid(in->body)||!valid_id(in->id)||!contains(cfg.admins,cfg.na,in->owner)){
+  snprintf(out->text,sizeof out->text,"Public kiosk authorization denied");return;
+ }
+ size_t i;for(i=0;i<cfg.nk;i++)if(!strcmp(cfg.kiosks[i].object,in->object)&&!strcmp(cfg.kiosks[i].owner,in->owner))break;
+ if(i==cfg.nk){snprintf(out->text,sizeof out->text,"Public kiosk authorization denied");return;}
+ for(i=0;i<64;i++)if(!strcmp(recent[i].target,in->body)&&now>=recent[i].when&&now-recent[i].when<20){
+  snprintf(out->text,sizeof out->text,"Duplicate touch suppressed; try again in 20 seconds");return;
+ }
+ strcpy(recent[next_recent].target,in->body);recent[next_recent].when=now;next_recent=(next_recent+1)%64;
+ strcpy(query.group,cfg.group);strcpy(query.target,in->body);query.timeout=cfg.timeout>60U?60U:cfg.timeout;
+ strcpy(notification.target,in->body);
+ stnlabz_module_result_t rc=host->invoke_service("sparkles.sl.group.invite",&query,sizeof query,&answer,sizeof answer,&used);
+ if(rc!=STNLABZ_MODULE_OK||used!=sizeof answer)answer=-1;
+ if(answer==2)snprintf(notification.text,sizeof notification.text,"Welcome to House Mei! Your group invitation was queued. Please accept it and touch the kiosk again. Invitation delivery is not yet verified.");
+ else if(answer==1)snprintf(notification.text,sizeof notification.text,"Welcome back to House Mei! Your membership is verified. Please contact the House administrator for House, Domme or Subbie tags; automatic tag changes are not yet available.");
+ else snprintf(notification.text,sizeof notification.text,"House Mei membership could not be verified. Please try again or contact the administrator.");
+ used=0;rc=host->invoke_service("sparkles.sl.application.notify",&notification,sizeof notification,&queued,sizeof queued,&used);
+ snprintf(out->text,sizeof out->text,"Public enrollment: %s; visitor IM %s",answer==2?"invite queued":answer==1?"member verified":"unverified",rc==STNLABZ_MODULE_OK&&used==sizeof queued&&queued?"queued":"not queued");
+}
 static stnlabz_module_result_t object_request(const void *input,size_t size,
  void *output,size_t capacity,size_t *used,void *unused)
 {
@@ -212,6 +242,10 @@ static stnlabz_module_result_t object_request(const void *input,size_t size,
     !memchr(in->id,0,sizeof in->id)||!memchr(in->operation,0,sizeof in->operation)||
     !memchr(in->body,0,sizeof in->body))return STNLABZ_MODULE_ERR_INVALID_ARGUMENT;
  memset(out,0,sizeof *out);
+ if(!strcmp(in->operation,"touch")){
+  pthread_mutex_lock(&lock);public_touch(in,out);pthread_mutex_unlock(&lock);
+  if(used)*used=sizeof *out;return STNLABZ_MODULE_OK;
+ }
  comma=strchr(in->body,',');
  if(!comma||comma-in->body!=36||strlen(comma+1)>=sizeof r.role||
     !op_parse(in->operation,&r.operation)) {
@@ -276,5 +310,5 @@ static stnlabz_module_result_t stop(void)
  pthread_mutex_lock(&lock);host=NULL;memset(&cfg,0,sizeof cfg);memset(tx,0,sizeof tx);nt=0;pthread_mutex_unlock(&lock);
  return STNLABZ_MODULE_OK;
 }
-static const stnlabz_module_descriptor_t descriptor={"house_mei","House Mei Administration",0,1,5,STNLABZ_MODULE_API_MAJOR,STNLABZ_MODULE_API_MINOR,qualify,start,stop};
+static const stnlabz_module_descriptor_t descriptor={"house_mei","House Mei Administration",0,1,6,STNLABZ_MODULE_API_MAJOR,STNLABZ_MODULE_API_MINOR,qualify,start,stop};
 const stnlabz_module_descriptor_t *stnlabz_module_get_descriptor(void){return &descriptor;}

@@ -17,3 +17,6 @@ Requires SL 0.4.15. Role result buffer increased to 5000 bytes; complete verifie
 
 ## 0.1.5
 Human-directed managed scope: House, Domme and subbbie, identified by their operator-observed UUIDs. Verified generic role discovery remains unchanged in SL 0.4.15; House Mei filters its own output by UUID and rejects configuration or assign/remove authorization outside that scope. Explicit existing role and administrator permissions are still required for mutation authorization; mutation services remain unimplemented. Existing installed configuration is preserved; if it contains any other role entries, remove those before activating this release or configuration fails closed. LSL unchanged. Added offline regression cases; execution and live verification outstanding.
+
+## 0.1.6
+Public enrollment increment requires SL 0.4.16. The separately supplied House_Mei_Public_Kiosk.lsl accepts public touches and sends the visitor UUID to a pinned administrator-owned kiosk service. Membership is checked before an invitation is queued; verified members receive a private IM. Touch requests are deduplicated for 20 seconds. Invitation delivery remains unverified. Public role menu and tag mutation/readback are not yet implemented. Existing admin kiosk retained. Source only, build/live testing outstanding.
