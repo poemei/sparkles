@@ -33,6 +33,46 @@ static int uuid(const char *s)
  }
  return 1;
 }
+/* Human-directed House Mei scope; generic SL discovery is unchanged. */
+static const char *const managed_roles[]={
+ "c9ba3560-5982-fcbd-8b3b-0b77b5066525",
+ "14501a6d-dd54-b704-aeda-66482de5be8c",
+ "f84ba861-e373-3af6-5d8d-5f0f491183dd"
+};
+static int managed_role(const char *id)
+{
+ for(size_t i=0;i<sizeof managed_roles/sizeof managed_roles[0];i++)
+  if(!strcmp(id,managed_roles[i]))return 1;
+ return 0;
+}
+/* The existing SL service emits one name: UUID line per verified role.
+ * Match UUID suffixes, not mutable display names. Reject malformed lists. */
+static int filter_roles(const char *input,char *output,size_t capacity)
+{
+ size_t used=0;unsigned seen=0;
+ if(!input||!output||!capacity)return 0;
+ output[0]=0;
+ if(!strcmp(input,"No roles returned."))return 1;
+ while(*input){
+  const char *end=strchr(input,'\n');
+  size_t n=end?(size_t)(end-input):strlen(input);
+  char id[37];
+  if(n<38||input[n-38]!=':'||input[n-37]!=' ')return 0;
+  memcpy(id,input+n-36,36);id[36]=0;
+  if(!uuid(id)&&strcmp(id,"00000000-0000-0000-0000-000000000000"))return 0;
+  for(size_t i=0;i<sizeof managed_roles/sizeof managed_roles[0];i++){
+   if(strcmp(id,managed_roles[i]))continue;
+   if(seen&(1U<<i))return 0;
+   seen|=1U<<i;
+   if(n+(used?1U:0U)>=capacity-used)return 0;
+   if(used)output[used++]='\n';
+   memcpy(output+used,input,n);used+=n;output[used]=0;
+  }
+  if(!end)break;
+  input=end+1;
+ }
+ return 1;
+}
 static int contains(char a[][37],size_t n,const char *s)
 { for(size_t i=0;i<n;i++)if(!strcmp(a[i],s))return 1;return 0; }
 static int op_parse(const char *s,hm_op *op)
@@ -59,7 +99,7 @@ static int config_read(FILE *f,config *out)
    if(!uuid(v)||c.na==HM_LIMIT||contains(c.admins,c.na,v))return 0;
    strcpy(c.admins[c.na++],v);
   }else if(!strcmp(line,"role")){
-   if(!uuid(v)||c.nr==HM_LIMIT||contains(c.roles,c.nr,v))return 0;
+   if(!uuid(v)||!managed_role(v)||c.nr==HM_LIMIT||contains(c.roles,c.nr,v))return 0;
    strcpy(c.roles[c.nr++],v);
   }else if(!strcmp(line,"kiosk")){
    a=strchr(v,',');if(!a)return 0;*a++=0;
@@ -71,7 +111,7 @@ static int config_read(FILE *f,config *out)
    b=strchr(a,',');if(!b)return 0;*b++=0;
    if(!uuid(v)||c.np==HM_LIMIT||!op_parse(a,&c.rules[c.np].op))return 0;
    if(c.rules[c.np].op==HM_ASSIGN||c.rules[c.np].op==HM_REMOVE){
-    if(!uuid(b))return 0;
+    if(!uuid(b)||!managed_role(b))return 0;
    }else if(strcmp(b,"-"))return 0;
    strcpy(c.rules[c.np].admin,v);strcpy(c.rules[c.np++].role,b);
   }else return 0;
@@ -90,7 +130,7 @@ static int authorized(config *c,const hm_request *r)
  size_t i;for(i=0;i<c->nk;i++)if(!strcmp(c->kiosks[i].object,r->object)&&!strcmp(c->kiosks[i].owner,r->owner))break;
  if(i==c->nk)return 0;
  if(r->operation==HM_ASSIGN||r->operation==HM_REMOVE){
-  if(!uuid(r->role)||!contains(c->roles,c->nr,r->role))return 0;
+  if(!uuid(r->role)||!managed_role(r->role)||!contains(c->roles,c->nr,r->role))return 0;
  }else if(strcmp(r->role,"-"))return 0;
  for(i=0;i<c->np;i++)if(c->rules[i].op==r->operation&&
   !strcmp(c->rules[i].admin,r->actor)&&!strcmp(c->rules[i].role,r->role))return 1;
@@ -138,8 +178,12 @@ static void evaluate_verified(const hm_request *r,hm_reply *out)
   stnlabz_module_result_t rc=host->invoke_service("sparkles.sl.group.roles",&query,sizeof query,&response,sizeof response,&used);
   if(rc!=STNLABZ_MODULE_OK||used!=sizeof response)
    result(&t->reply,HM_UNVERIFIED,"role discovery service unavailable");
-  else if(response.status==1&&memchr(response.text,0,sizeof response.text)&&response.text[0])
-   result(&t->reply,HM_VERIFIED,response.text);
+  else if(response.status==1&&memchr(response.text,0,sizeof response.text)&&response.text[0]){
+   char filtered[5000];
+   if(!filter_roles(response.text,filtered,sizeof filtered))
+    result(&t->reply,HM_UNVERIFIED,"Invalid role list; scope could not be verified");
+   else result(&t->reply,HM_VERIFIED,filtered[0]?filtered:"No managed House Mei roles returned.");
+  }
   else if(response.status==-2)result(&t->reply,HM_TIMEOUT,"Role discovery timed out; outcome unverified");
   else if(response.status==-3)result(&t->reply,HM_UNVERIFIED,"Verified role list exceeds internal output capacity");
   else result(&t->reply,HM_UNVERIFIED,"Simulator role reply invalid or unavailable; see SL role diagnostics");
@@ -232,5 +276,5 @@ static stnlabz_module_result_t stop(void)
  pthread_mutex_lock(&lock);host=NULL;memset(&cfg,0,sizeof cfg);memset(tx,0,sizeof tx);nt=0;pthread_mutex_unlock(&lock);
  return STNLABZ_MODULE_OK;
 }
-static const stnlabz_module_descriptor_t descriptor={"house_mei","House Mei Administration",0,1,4,STNLABZ_MODULE_API_MAJOR,STNLABZ_MODULE_API_MINOR,qualify,start,stop};
+static const stnlabz_module_descriptor_t descriptor={"house_mei","House Mei Administration",0,1,5,STNLABZ_MODULE_API_MAJOR,STNLABZ_MODULE_API_MINOR,qualify,start,stop};
 const stnlabz_module_descriptor_t *stnlabz_module_get_descriptor(void){return &descriptor;}

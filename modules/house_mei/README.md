@@ -14,3 +14,6 @@ SL 0.4.14 implements read-only GroupRoleDataRequest/Reply (Low 371/372), correla
 
 ## 0.1.4
 Requires SL 0.4.15. Role result buffer increased to 5000 bytes; complete verified lists are sent in numbered, line-bounded IMs. The decoder accepts length-delimited role names without a trailing NUL, matching viewer string semantics. Added decode diagnostics and queue backpressure. Both modules must be updated together. LSL unchanged. Native and live tests pending.
+
+## 0.1.5
+Human-directed managed scope: House, Domme and subbbie, identified by their operator-observed UUIDs. Verified generic role discovery remains unchanged in SL 0.4.15; House Mei filters its own output by UUID and rejects configuration or assign/remove authorization outside that scope. Explicit existing role and administrator permissions are still required for mutation authorization; mutation services remain unimplemented. Existing installed configuration is preserved; if it contains any other role entries, remove those before activating this release or configuration fails closed. LSL unchanged. Added offline regression cases; execution and live verification outstanding.
