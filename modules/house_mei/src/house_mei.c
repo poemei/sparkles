@@ -208,12 +208,25 @@ static void public_touch(const sl_application_request_t *in,sl_application_reply
  static struct {char target[37];time_t when;} recent[64];
  static size_t next_recent;
  size_t used=0;int answer=-1,queued=0;time_t now=time(NULL);
- if(!cfg.enabled||!host||!uuid(cfg.group)||!uuid(in->owner)||!uuid(in->object)||
-    !uuid(in->body)||!valid_id(in->id)||!contains(cfg.admins,cfg.na,in->owner)){
-  snprintf(out->text,sizeof out->text,"Public kiosk authorization denied");return;
+ const char *denial=NULL;
+ if(!cfg.enabled)denial="module disabled or configuration rejected";
+ else if(!host)denial="host unavailable";
+ else if(!uuid(cfg.group))denial="group UUID missing or invalid";
+ else if(!uuid(in->owner))denial="invalid simulator owner UUID";
+ else if(!uuid(in->object))denial="invalid simulator object UUID";
+ else if(!uuid(in->body))denial="invalid visitor UUID";
+ else if(!valid_id(in->id))denial="invalid request ID";
+ else if(!contains(cfg.admins,cfg.na,in->owner))denial="owner not configured as admin";
+ size_t i;
+ if(!denial){
+  for(i=0;i<cfg.nk;i++)if(!strcmp(cfg.kiosks[i].object,in->object)&&!strcmp(cfg.kiosks[i].owner,in->owner))break;
+  if(i==cfg.nk)denial="object/owner pair not configured";
  }
- size_t i;for(i=0;i<cfg.nk;i++)if(!strcmp(cfg.kiosks[i].object,in->object)&&!strcmp(cfg.kiosks[i].owner,in->owner))break;
- if(i==cfg.nk){snprintf(out->text,sizeof out->text,"Public kiosk authorization denied");return;}
+ if(denial){
+  snprintf(out->text,sizeof out->text,"Public kiosk denied: %s. Object=%s Owner=%s",denial,in->object,in->owner);
+  fprintf(stderr,"[HOUSE_MEI] public kiosk denied: %s object=%s owner=%s\n",denial,in->object,in->owner);
+  return;
+ }
  for(i=0;i<64;i++)if(!strcmp(recent[i].target,in->body)&&now>=recent[i].when&&now-recent[i].when<20){
   snprintf(out->text,sizeof out->text,"Duplicate touch suppressed; try again in 20 seconds");return;
  }
@@ -296,7 +309,13 @@ static stnlabz_module_result_t start(const stnlabz_module_host_t *h)
 {
  if(!h||!h->register_command||!h->unregister_command||!h->invoke_service||!h->register_service||!h->unregister_service)return STNLABZ_MODULE_ERR_INVALID_ARGUMENT;
  FILE *f=fopen(HM_CONFIG,"r");config c={0};
- if(f){if(!config_read(f,&c))memset(&c,0,sizeof c);fclose(f);}
+ if(f){
+  if(!config_read(f,&c)){
+   fprintf(stderr,"[HOUSE_MEI] configuration rejected: %s\n",HM_CONFIG);
+   memset(&c,0,sizeof c);
+  }
+  fclose(f);
+ }else fprintf(stderr,"[HOUSE_MEI] configuration cannot be opened: %s\n",HM_CONFIG);
  cfg=c;nt=0;memset(tx,0,sizeof tx);
  if(!h->register_command("house_mei",status,NULL))return STNLABZ_MODULE_ERR_START_FAILED;
  if(!h->register_service("sparkles.house_mei.sl.object",object_request,NULL)){
@@ -310,5 +329,5 @@ static stnlabz_module_result_t stop(void)
  pthread_mutex_lock(&lock);host=NULL;memset(&cfg,0,sizeof cfg);memset(tx,0,sizeof tx);nt=0;pthread_mutex_unlock(&lock);
  return STNLABZ_MODULE_OK;
 }
-static const stnlabz_module_descriptor_t descriptor={"house_mei","House Mei Administration",0,1,6,STNLABZ_MODULE_API_MAJOR,STNLABZ_MODULE_API_MINOR,qualify,start,stop};
+static const stnlabz_module_descriptor_t descriptor={"house_mei","House Mei Administration",0,1,7,STNLABZ_MODULE_API_MAJOR,STNLABZ_MODULE_API_MINOR,qualify,start,stop};
 const stnlabz_module_descriptor_t *stnlabz_module_get_descriptor(void){return &descriptor;}
