@@ -132,7 +132,8 @@ int main(void)
         assert(sparkles_sl_uuid_parse("12345678-1234-1234-1234-123456789abc",request.group));
         assert(sparkles_sl_uuid_parse("22345678-1234-1234-1234-123456789abc",request.visitor));
         assert(membership_response(&state,member,sizeof member-1U,&request)==1);
-        assert(membership_response(&state,partial,sizeof partial-1U,&request)==-1);
+        /* Exact positive UUID evidence survives a stale count; absence does not. */
+        assert(membership_response(&state,partial,sizeof partial-1U,&request)==1);
         request.visitor[0]^=1U;
         assert(membership_response(&state,member,sizeof member-1U,&request)==0);
         assert(membership_response(&state,partial,sizeof partial-1U,&request)==-1);
