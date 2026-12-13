@@ -1,5 +1,5 @@
-// House Mei administrator kiosk v0.1.0 — local preview only.
-// No live transport contract exists in SL v0.4.11 for House Mei requests.
+// House Mei kiosk v0.1.1 — STNGRID1 application transport.
+key SPARKLES_UUID = NULL_KEY;
 integer channel;
 integer listener;
 integer phase;
@@ -45,18 +45,21 @@ entry(string message)
     llSetTimerEvent(1.0);
     llTextBox(llGetOwner(),message,channel);
 }
-preview()
+confirm()
 {
     phase = 4;
+    prompt("Submit " + operation + " for " + (string)target + "?",["Submit","Cancel"]);
+}
+sendRequest()
+{
+    if (SPARKLES_UUID == NULL_KEY) { llOwnerSay("Configure Sparkles avatar UUID."); clear(); return; }
     requestId = llGenerateKey();
-    llOwnerSay("LOCAL PREVIEW ONLY | Request " + (string)requestId
-        + "\nOperation: " + operation
-        + "\nObject: " + (string)llGetKey()
-        + "\nOwner: " + (string)llGetOwner()
-        + "\nTarget: " + (string)target
-        + "\nRole: " + (string)role
-        + "\nNo request submitted; no administrative outcome verified.");
-    prompt("Preview complete. Live House Mei transport is unavailable.",["Done","Cancel"]);
+    string roleValue = "-";
+    if (role != NULL_KEY) roleValue = (string)role;
+    llInstantMessage(SPARKLES_UUID,"STNGRID1|" + (string)requestId
+        + "|@house_mei|" + operation + "|" + (string)target + "," + roleValue);
+    llOwnerSay("Request " + (string)requestId + " sent; await Sparkles private IM receipt. Outcome unverified.");
+    clear();
 }
 default
 {
@@ -65,27 +68,28 @@ default
         channel = -1000000 - (integer)llFrand(1000000000.0);
         listener = llListen(channel,"",llGetOwner(),"");
         clear();
-        llSetText("House Mei Administration\nLocal preview only",<1.0,1.0,1.0>,1.0);
+        llSetText("House Mei Administration\nTouch to administer",<1.0,1.0,1.0>,1.0);
         llOwnerSay("Kiosk object UUID: " + (string)llGetKey());
     }
     touch_start(integer count)
     {
         if (llDetectedKey(0) != llGetOwner()) return;
-        if (phase != 0) { llOwnerSay("Finish or cancel the current preview."); return; }
+        if (phase != 0) { llOwnerSay("Finish or cancel the current request."); return; }
         phase = 1;
-        prompt("House Mei administration — local preview only",
+        prompt("House Mei administration — owner only",
             ["Membership","Roles","Member Roles","Invite","Assign","Remove","Cancel"]);
     }
     listen(integer ch,string name,key id,string message)
     {
         if (ch != channel || id != llGetOwner() || phase == 0) return;
-        if (message == "Cancel" || (phase == 4 && message == "Done")) { clear(); return; }
+        if (message == "Cancel") { clear(); return; }
+        if (phase == 4 && message == "Submit") { sendRequest(); return; }
         if (phase == 1)
         {
             integer index = llListFindList(["Membership","Roles","Member Roles","Invite","Assign","Remove"],[message]);
             if (index < 0) return;
             operation = llList2String(["membership","roles","member_roles","invite","assign","remove"],index);
-            if (operation == "roles") { target = llGetOwner(); preview(); return; }
+            if (operation == "roles") { target = llGetOwner(); confirm(); return; }
             phase = 2;
             entry("Enter target avatar UUID, or Cancel.");
         }
@@ -99,21 +103,21 @@ default
                 phase = 3;
                 entry("Enter configured role UUID, or Cancel.");
             }
-            else preview();
+            else confirm();
         }
         else if (phase == 3)
         {
             message = llToLower(llStringTrim(message,STRING_TRIM));
             if (!validUUID(message)) { entry("Invalid UUID. Enter role UUID, or Cancel."); return; }
             role = (key)message;
-            preview();
+            confirm();
         }
     }
     timer()
     {
         if (llGetUnixTime() >= deadline)
         {
-            llOwnerSay("Local kiosk preview expired. Nothing submitted.");
+            llOwnerSay("Kiosk input expired. Nothing submitted.");
             clear();
         }
     }

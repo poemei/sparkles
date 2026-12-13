@@ -100,9 +100,7 @@ static void result(hm_reply *r,hm_state state,const char *detail)
 {r->state=state;snprintf(r->detail,sizeof r->detail,"%s",detail);}
 static int valid_id(const char *id)
 {size_t n=strlen(id);if(!n||n>64)return 0;for(size_t i=0;i<n;i++)if(!isalnum((unsigned char)id[i])&&id[i]!='-'&&id[i]!='_')return 0;return 1;}
-/* No ingress service is registered: SL 0.4.11 does not expose verified
- * application object dispatch or executive administration contracts.
- * Never accept UUID assertions through an unauthenticated ABI buffer. */
+/* Administrative execution remains fail closed until SL exports the required services. */
 static void evaluate_verified(const hm_request *r,hm_reply *out)
 {
  result(out,HM_RECEIVED,"request received");
@@ -121,6 +119,46 @@ static void evaluate_verified(const hm_request *r,hm_reply *out)
  else result(&t->reply,HM_UNVERIFIED,"SL executive service unavailable; no request submitted");
  *out=t->reply;
  fprintf(stderr,"[HOUSE_MEI] operation=%s state=%d request=%s\n",ops[r->operation],out->state,r->id);
+}
+/* ABI 1.5 application ingress from the SL transport. No mutations or
+ * authoritative reads are exposed until generic administrative services exist.
+ * UUIDs in the body are targets, not authenticated identities. */
+typedef struct {
+ char object[37],owner[37],id[65],operation[65],body[511];
+} sl_application_request_t;
+typedef struct { char text[128]; } sl_application_reply_t;
+static stnlabz_module_result_t object_request(const void *input,size_t size,
+ void *output,size_t capacity,size_t *used,void *unused)
+{
+ const sl_application_request_t *in=input;
+ sl_application_reply_t *out=output;
+ hm_request r={0};hm_reply answer={0};
+ const char *comma;
+ (void)unused;
+ if(used)*used=0;
+ if(!in||size!=sizeof *in||!out||capacity<sizeof *out||
+    !memchr(in->object,0,sizeof in->object)||!memchr(in->owner,0,sizeof in->owner)||
+    !memchr(in->id,0,sizeof in->id)||!memchr(in->operation,0,sizeof in->operation)||
+    !memchr(in->body,0,sizeof in->body))return STNLABZ_MODULE_ERR_INVALID_ARGUMENT;
+ memset(out,0,sizeof *out);
+ comma=strchr(in->body,',');
+ if(!comma||comma-in->body!=36||strlen(comma+1)>=sizeof r.role||
+    !op_parse(in->operation,&r.operation)) {
+    snprintf(out->text,sizeof out->text,"Malformed administrative request.");
+ } else {
+    memcpy(r.object,in->object,sizeof r.object);
+    memcpy(r.owner,in->owner,sizeof r.owner);
+    memcpy(r.actor,in->owner,sizeof r.actor);
+    memcpy(r.id,in->id,sizeof r.id);
+    memcpy(r.target,in->body,36);
+    strcpy(r.role,comma+1);
+    pthread_mutex_lock(&lock);
+    evaluate_verified(&r,&answer);
+    pthread_mutex_unlock(&lock);
+    snprintf(out->text,sizeof out->text,"%s",answer.detail);
+ }
+ if(used)*used=sizeof *out;
+ return STNLABZ_MODULE_OK;
 }
 static stnlabz_module_result_t status(const stnlabz_module_command_t *cmd,
  stnlabz_module_command_reply_fn reply,void *ctx,void *unused)
@@ -151,20 +189,21 @@ static stnlabz_module_result_t qualify(stnlabz_module_qualification_result_t *q)
 }
 static stnlabz_module_result_t start(const stnlabz_module_host_t *h)
 {
- if(!h||!h->register_command||!h->unregister_command||!h->invoke_service)return STNLABZ_MODULE_ERR_INVALID_ARGUMENT;
+ if(!h||!h->register_command||!h->unregister_command||!h->invoke_service||!h->register_service||!h->unregister_service)return STNLABZ_MODULE_ERR_INVALID_ARGUMENT;
  FILE *f=fopen(HM_CONFIG,"r");config c={0};
  if(f){if(!config_read(f,&c))memset(&c,0,sizeof c);fclose(f);}
  cfg=c;nt=0;memset(tx,0,sizeof tx);
- /* Keep the application policy handler private until authenticated ingress exists. */
- (void)evaluate_verified;
  if(!h->register_command("house_mei",status,NULL))return STNLABZ_MODULE_ERR_START_FAILED;
+ if(!h->register_service("sparkles.house_mei.sl.object",object_request,NULL)){
+  (void)h->unregister_command("house_mei",NULL);return STNLABZ_MODULE_ERR_START_FAILED;
+ }
  host=h;return STNLABZ_MODULE_OK;
 }
 static stnlabz_module_result_t stop(void)
 {
- if(!host||!host->unregister_command("house_mei",NULL))return STNLABZ_MODULE_ERR_STOP_FAILED;
+ if(!host||!host->unregister_service("sparkles.house_mei.sl.object",NULL)||!host->unregister_command("house_mei",NULL))return STNLABZ_MODULE_ERR_STOP_FAILED;
  pthread_mutex_lock(&lock);host=NULL;memset(&cfg,0,sizeof cfg);memset(tx,0,sizeof tx);nt=0;pthread_mutex_unlock(&lock);
  return STNLABZ_MODULE_OK;
 }
-static const stnlabz_module_descriptor_t descriptor={"house_mei","House Mei Administration",0,1,0,STNLABZ_MODULE_API_MAJOR,STNLABZ_MODULE_API_MINOR,qualify,start,stop};
+static const stnlabz_module_descriptor_t descriptor={"house_mei","House Mei Administration",0,1,1,STNLABZ_MODULE_API_MAJOR,STNLABZ_MODULE_API_MINOR,qualify,start,stop};
 const stnlabz_module_descriptor_t *stnlabz_module_get_descriptor(void){return &descriptor;}

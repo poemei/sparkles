@@ -28,7 +28,7 @@
  * use the next higher, policy-compliant release boundary. */
 #define SL_MAJOR 0U
 #define SL_MINOR 4U
-#define SL_PATCH 11U
+#define SL_PATCH 12U
 
 #define SL_INBOUND_CAP 128U
 #define SL_OUTBOUND_CAP 8U
@@ -313,6 +313,62 @@ static void dispatch_group_links_im(const sparkles_sl_private_im_t *im)
             request.group_links?"group links":"welcome",
             queued?"queued":"not queued");
 }
+/* Generic STNGRID1 application dispatch. The @module destination is
+ * reserved; ordinary group notices retain their existing parser.
+ * Transport identity comes from the simulator, never the message body. */
+typedef struct {
+    char object[37],owner[37],id[65],operation[65],body[511];
+} sl_application_request_t;
+typedef struct { char text[128]; } sl_application_reply_t;
+static int dispatch_application(const sparkles_sl_private_im_t *im,uint64_t generation)
+{
+    const char *p=im->text,*end;
+    char service[128],module[64],owner[37];
+    sl_application_request_t req={0};
+    sl_application_reply_t answer={0};
+    sparkles_sl_im_reply_t reply={0};
+    size_t n,used=0;
+    stnlabz_module_result_t rc;
+    if(strncmp(p,"STNGRID1|",9U))return 0;
+    p+=9U;end=strchr(p,'|');
+    if(!end||end[1]!='@')return 0;
+    n=(size_t)(end-p);
+    if(!n||n>=sizeof req.id)return 1;
+    memcpy(req.id,p,n);
+    p=end+2;end=strchr(p,'|');
+    if(!end)return 1;
+    n=(size_t)(end-p);
+    if(!n||n>=sizeof module)return 1;
+    for(size_t i=0;i<n;i++)
+        if(!((p[i]>='a'&&p[i]<='z')||(p[i]>='0'&&p[i]<='9')||p[i]=='_'))return 1;
+    memcpy(module,p,n);module[n]=0;
+    p=end+1;end=strchr(p,'|');
+    if(!end)return 1;
+    n=(size_t)(end-p);
+    if(!n||n>=sizeof req.operation)return 1;
+    memcpy(req.operation,p,n);
+    p=end+1;
+    if(!*p||strlen(p)>=sizeof req.body||strchr(p,'|'))return 1;
+    memcpy(req.body,p,strlen(p)+1U);
+    if(!hud_simulator_identity(im,owner))return 1;
+    memcpy(req.owner,owner,sizeof req.owner);
+    sparkles_sl_uuid_format(im->conversation,req.object);
+    if(snprintf(service,sizeof service,"sparkles.%s.sl.object",module)>=(int)sizeof service)return 1;
+    rc=module_host->invoke_service(service,&req,sizeof req,&answer,sizeof answer,&used);
+    if(rc!=STNLABZ_MODULE_OK||used!=sizeof answer||
+       !memchr(answer.text,0,sizeof answer.text)||!answer.text[0])
+        snprintf(answer.text,sizeof answer.text,"Application request failed or unavailable.");
+    memcpy(reply.recipient,im->sender,16U);
+    memcpy(reply.conversation,im->sender,16U);
+    snprintf(reply.text,sizeof reply.text,"Request %.64s: %.127s",req.id,answer.text);
+    pthread_mutex_lock(&qlock);
+    if(!atomic_load(&stopping)&&generation==epoch&&out_count<SL_OUTBOUND_CAP) {
+        outbound[out_tail]=reply;out_tail=(out_tail+1U)%SL_OUTBOUND_CAP;++out_count;
+    } else fprintf(stderr,"[SL] application receipt not queued\n");
+    pthread_mutex_unlock(&qlock);
+    return 1;
+}
+
 static void dispatch_hud_im(const sparkles_sl_private_im_t *im)
 {
     static char recent_requests[32][SPARKLES_SL_HUD_REQUEST_MAX]={{0}};
@@ -459,6 +515,7 @@ static void *dispatch_worker(void *unused)
         pthread_mutex_unlock(&qlock);
         if (!module_host || !module_host->invoke_service) continue;
         if(im.ambient==3U) {
+            if(dispatch_application(&im,generation))continue;
             if(!strncmp(im.text,"STNLINK1|",9U))
                 dispatch_group_links_im(&im);
             else
