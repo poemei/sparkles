@@ -231,7 +231,7 @@ static void public_touch(const sl_application_request_t *in,sl_application_reply
   snprintf(out->text,sizeof out->text,"Duplicate touch suppressed; try again in 20 seconds");return;
  }
  strcpy(recent[next_recent].target,in->body);recent[next_recent].when=now;next_recent=(next_recent+1)%64;
- strcpy(query.group,cfg.group);strcpy(query.target,in->body);query.timeout=cfg.timeout>60U?60U:cfg.timeout;
+ strcpy(query.group,cfg.group);strcpy(query.target,in->body);query.timeout=60U; /* allow one bounded capability retry */
  strcpy(notification.target,in->body);
  stnlabz_module_result_t rc=host->invoke_service("sparkles.sl.group.invite",&query,sizeof query,&answer,sizeof answer,&used);
  if(rc!=STNLABZ_MODULE_OK||used!=sizeof answer)answer=-1;
@@ -330,5 +330,5 @@ static stnlabz_module_result_t stop(void)
  pthread_mutex_lock(&lock);host=NULL;memset(&cfg,0,sizeof cfg);memset(tx,0,sizeof tx);nt=0;pthread_mutex_unlock(&lock);
  return STNLABZ_MODULE_OK;
 }
-static const stnlabz_module_descriptor_t descriptor={"house_mei","House Mei Administration",0,1,8,STNLABZ_MODULE_API_MAJOR,STNLABZ_MODULE_API_MINOR,qualify,start,stop};
+static const stnlabz_module_descriptor_t descriptor={"house_mei","House Mei Administration",0,1,9,STNLABZ_MODULE_API_MAJOR,STNLABZ_MODULE_API_MINOR,qualify,start,stop};
 const stnlabz_module_descriptor_t *stnlabz_module_get_descriptor(void){return &descriptor;}

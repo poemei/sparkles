@@ -441,7 +441,11 @@ static int membership_response(caps_state_t *state,const char *body,
         node=value;
     }
     reason="member count mismatch";
-    if((long)seen==member_count)answer=found?1:0;
+    /* Positive membership is established by the exact UUID in the correlated
+     * roster even if the count is transiently stale after a join. Absence
+     * requires a complete roster; never invite on a partial response. */
+    if(found)answer=1;
+    else if((long)seen==member_count)answer=0;
     if(answer<0)fprintf(stderr,"[SL CAPS] membership count expected=%ld seen=%u\n",member_count,seen);
  done:
     if(answer<0)fprintf(stderr,"[SL CAPS] membership rejected: %s\n",reason);
@@ -475,6 +479,17 @@ static void poll_membership(caps_state_t *state,caps_body_t *response)
             if(status==200L&&!stopped(state))
                 result=membership_response(state,response->bytes,
                                            response->length,&request);
+            /* A fresh join can race roster publication or a transient HTTP
+             * failure. Retry once on unknown, not on confirmed absence. */
+            if(result<0&&!stopped(state)){
+                struct timespec delay={1,0};
+                (void)nanosleep(&delay,NULL);
+                if(!stopped(state)){
+                    status=caps_post(state,state->member_url,post,response,0);
+                    if(status==200L&&!stopped(state))
+                        result=membership_response(state,response->bytes,response->length,&request);
+                }
+            }
         }
     }
     if(stopped(state))return;
