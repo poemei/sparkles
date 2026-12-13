@@ -391,7 +391,7 @@ static int membership_response(caps_state_t *state,const char *body,
     xmlDocPtr doc=NULL;
     xmlNodePtr root,members,node;
     char agent[37]={0},group[37]={0},count_text[32]={0};
-    char wanted_group[37],wanted_agent[37],wanted_visitor[37];
+    char wanted_group[37],wanted_agent[37];
     unsigned char scratch[16];
     char *end=NULL;
     long member_count;
@@ -399,7 +399,6 @@ static int membership_response(caps_state_t *state,const char *body,
     int found=0,answer=-1;
     const char *reason="invalid LLSD";
     sparkles_sl_uuid_format(request->group,wanted_group);
-    sparkles_sl_uuid_format(request->visitor,wanted_visitor);
     memcpy(scratch,state->worker->agent,16U);
     sparkles_sl_uuid_format(scratch,wanted_agent);
     root=llsd_map(body,length,&doc);
@@ -435,7 +434,7 @@ static int membership_response(caps_state_t *state,const char *body,
             xmlFree(key);
             goto done;
         }
-        if(!strcmp((const char *)key,wanted_visitor))found=1;
+        if(!memcmp(scratch,request->visitor,16))found=1;
         xmlFree(key);
         ++seen;
         node=value;
@@ -452,6 +451,7 @@ static int membership_response(caps_state_t *state,const char *body,
     xmlFreeDoc(doc);
     return answer;
 }
+static int negotiate(caps_state_t *state);
 static void poll_membership(caps_state_t *state,caps_body_t *response)
 {
     sparkles_sl_membership_request_t request={0};
@@ -469,6 +469,7 @@ static void poll_membership(caps_state_t *state,caps_body_t *response)
         (*worker->membership_head+1U)%SPARKLES_SL_MEMBER_QUEUE_MAX;
     --*worker->membership_count;
     pthread_mutex_unlock(worker->membership_lock);
+    if(!valid_cap_url(state->member_url)&&!stopped(state))(void)negotiate(state);
     if(valid_cap_url(state->member_url)) {
         sparkles_sl_uuid_format(request.group,group_uuid);
         n=snprintf(post,sizeof post,
@@ -484,7 +485,11 @@ static void poll_membership(caps_state_t *state,caps_body_t *response)
             if(result<0&&!stopped(state)){
                 struct timespec delay={1,0};
                 (void)nanosleep(&delay,NULL);
-                if(!stopped(state)){
+                if(!stopped(state)&&(status==404L||status==410L||status==403L)){
+                    state->member_url[0]=0;
+                    (void)negotiate(state);
+                }
+                if(!stopped(state)&&valid_cap_url(state->member_url)){
                     status=caps_post(state,state->member_url,post,response,0);
                     if(status==200L&&!stopped(state))
                         result=membership_response(state,response->bytes,response->length,&request);
@@ -541,11 +546,9 @@ void *sparkles_sl_caps_run(void *argument)
     caps_body_t *response=calloc(1,sizeof *response);
     if(!state||!response)goto done;
     state->worker=worker;
-    if(!valid_cap_url(worker->seed_url)||!negotiate(state)) {
-        caps_log("seed capability negotiation unavailable");
-        goto done;
-    }
-    caps_log("EventQueueGet and ChatSessionRequest capabilities obtained");
+    if(!valid_cap_url(worker->seed_url))goto done;
+    if(!negotiate(state))caps_log("initial capability negotiation unavailable; recovery enabled");
+    else caps_log("EventQueueGet and ChatSessionRequest capabilities obtained");
     while(!stopped(state)) {
         char request[256];
         long status;
@@ -554,6 +557,10 @@ void *sparkles_sl_caps_run(void *argument)
          * Bounded to one lookup per iteration to preserve event polling. */
         poll_membership(state,response);
         if(stopped(state))break;
+        if(!valid_cap_url(state->event_url)){
+            struct timespec delay={1,0};
+            if(!negotiate(state)){(void)nanosleep(&delay,NULL);continue;}
+        }
         if(state->has_ack)
             n=snprintf(request,sizeof request,
                 "<llsd><map><key>ack</key><integer>%lld</integer>"
@@ -570,8 +577,11 @@ void *sparkles_sl_caps_run(void *argument)
             if(!consume_events(state,response))
                 caps_log("event queue returned unrecognized LLSD");
         } else if(status==404L) {
-            caps_log("event queue invalidated: simulator session lost");
-            break;
+            caps_log("event queue invalidated; renegotiating without abandoning membership worker");
+            state->event_url[0]=0;
+            state->has_ack=0;
+            state->ack=0;
+            (void)negotiate(state);
         } else if(status!=502L) {
             fprintf(stderr,"[SL CAPS] event poll returned HTTP %ld\n",status);
         }
