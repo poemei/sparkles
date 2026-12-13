@@ -223,3 +223,16 @@ int sparkles_sl_roles_reply(sparkles_sl_roles_t *state,const unsigned char agent
  if(pos!=n)return -1;
  *state=next;return next.count==next.expected?2:1;
 }
+
+int sparkles_sl_role_change(const sparkles_sl_session_t *s,const unsigned char *group,
+ const unsigned char *role,const unsigned char *target,unsigned int change,uint32_t seq,
+ unsigned char *out,size_t cap,size_t *used)
+{
+ if(used)*used=0;
+ if(!s||!group||!role||!target||!out||!used||cap<95||!seq||(change!=1&&change!=2))return 0;
+ memset(out,0,95);out[0]=SPARKLES_SL_FLAG_RELIABLE;put_u32be(out+1,seq);
+ out[6]=out[7]=255;out[8]=1;out[9]=86;
+ memcpy(out+10,s->agent,16);memcpy(out+26,s->session,16);memcpy(out+42,group,16);
+ out[58]=1;memcpy(out+59,role,16);memcpy(out+75,target,16);put_u32le(out+91,change);
+ *used=95;return 1;
+}

@@ -49,4 +49,5 @@ int sparkles_sl_roles_request(const sparkles_sl_session_t *,const unsigned char 
  const unsigned char request[16],uint32_t,unsigned char *,size_t,size_t *);
 int sparkles_sl_roles_reply(sparkles_sl_roles_t *,const unsigned char agent[16],
  const unsigned char *,size_t);
+int sparkles_sl_role_change(const sparkles_sl_session_t *,const unsigned char *,const unsigned char *,const unsigned char *,unsigned int,uint32_t,unsigned char *,size_t,size_t *);
 #endif

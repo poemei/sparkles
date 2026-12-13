@@ -20,3 +20,6 @@ Human-directed managed scope: House, Domme and subbbie, identified by their oper
 
 ## 0.1.6
 Public enrollment increment requires SL 0.4.16. The separately supplied House_Mei_Public_Kiosk.lsl accepts public touches and sends the visitor UUID to a pinned administrator-owned kiosk service. Membership is checked before an invitation is queued; verified members receive a private IM. Touch requests are deduplicated for 20 seconds. Invitation delivery remains unverified. Public role menu and tag mutation/readback are not yet implemented. Existing admin kiosk retained. Source only, build/live testing outstanding.
+
+## Public tag increment
+SL 0.4.19 and House Mei 0.1.10 implement individual tag add/remove, correlated complete role-member pair readback, and public kiosk v0.1.4. Set the kiosk object's group to House Mei; residents must activate that group to see the local menu. This is a UI hint, not an authorization check; backend independently checks membership and kiosk pins. No automatic removal of other roles. Source only, live verification outstanding. Role pair roster limited to 20,000 unique pairs; incomplete or inconsistent readback is unverified. No new wire identifier.

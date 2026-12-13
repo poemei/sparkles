@@ -15,6 +15,7 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+#include <stdlib.h>
 #include <openssl/rand.h>
 
 #define SL_RETRY_MS 1000U
@@ -246,6 +247,10 @@ static int grid_session(const sparkles_sl_login_reply_t *login,
     unsigned int member_head=0U,member_tail=0U,member_count=0U;
     reliable_t outbound[SL_OUTSTANDING_IM]={0};
     sparkles_sl_roles_t roles={0};uint64_t roles_token=0,roles_started=0;
+    unsigned int pair_mode=0,pair_count=0,pair_expected=0,pair_initialized=0,pair_found=0;
+    unsigned char pair_role[16],pair_target[16];
+    unsigned char (*pair_seen)[32]=NULL;
+    uint64_t pair_due=0;
     uint32_t next=1U, recently_seen[128]={0};
     unsigned char ping=0U;
     unsigned char avatar_position[12]={0};
@@ -288,7 +293,34 @@ static int grid_session(const sparkles_sl_login_reply_t *login,
             }
             if (duplicate) continue;
             recently_seen[view.sequence % 128U]=view.sequence;
-            if(present&&roles_token&&view.message_frequency==2U&&view.message_id==372U){
+            if(present&&roles_token&&pair_mode&&view.message_frequency==2U&&view.message_id==374U){
+                const unsigned char *p=view.payload;size_t n=view.payload_size;
+                if(n>=53&&!memcmp(p,login->circuit.agent,16)&&!memcmp(p+16,roles.group,16)&&!memcmp(p+32,roles.request,16)){
+                    unsigned int total=read_u32le(p+48),blocks=p[52];int bad=0;
+                    if(total>20000U||n!=53U+32U*blocks||(pair_initialized&&total!=pair_expected))bad=1;
+                    if(!bad&&!pair_initialized){
+                        pair_expected=total;pair_initialized=1;
+                        pair_seen=calloc(total?total:1,32);
+                        if(!pair_seen)bad=1;
+                    }
+                    for(unsigned int i=0;!bad&&i<blocks;i++){
+                        const unsigned char *entry=p+53+32*i;unsigned int j;
+                        for(j=0;j<pair_count;j++)if(!memcmp(pair_seen[j],entry,32))break;
+                        if(j==pair_count){
+                            if(pair_count>=pair_expected){bad=1;break;}
+                            memcpy(pair_seen[pair_count++],entry,32);
+                        }
+                        if(!memcmp(entry,pair_role,16)&&!memcmp(entry+16,pair_target,16))pair_found=1;
+                    }
+                    if(bad||pair_count==pair_expected){
+                        int result=bad?-1:pair_found?3:4;
+                        if(!bad&&pair_mode>1&&((pair_mode==2)!=!!pair_found))result=-1;
+                        if(roles_result)roles_result(roles_token,result,NULL,context);
+                        free(pair_seen);pair_seen=NULL;roles_token=0;pair_mode=0;
+                    }
+                }
+            }
+            if(present&&roles_token&&!pair_mode&&view.message_frequency==2U&&view.message_id==372U){
                 int r=sparkles_sl_roles_reply(&roles,login->circuit.agent,view.payload,view.payload_size);
                 fprintf(stderr,"[SL] role reply bytes=%zu decode=%d collected=%u expected=%u\n",view.payload_size,r,roles.count,roles.expected);
                 if(r==2||r<0){if(roles_result)roles_result(roles_token,r==2?1:-1,&roles,context);roles_token=0;}
@@ -492,7 +524,26 @@ static int grid_session(const sparkles_sl_login_reply_t *login,
                 pending_active=0;
             }
         }
-        if(roles_token&&now-roles_started>=60000U){if(roles_result)roles_result(roles_token,-2,NULL,context);roles_token=0;}
+        if(roles_token&&now-roles_started>=60000U){if(roles_result)roles_result(roles_token,-2,NULL,context);roles_token=0;pair_mode=0;free(pair_seen);pair_seen=NULL;}
+        if(roles_token&&pair_due&&now>=pair_due){
+            size_t k;for(k=0;k<SL_OUTSTANDING_IM;k++)if(!outbound[k].pending)break;
+            if(k<SL_OUTSTANDING_IM){
+                size_t encoded=0;
+                if(!sparkles_sl_roles_request(&login->circuit,roles.group,roles.request,next,outbound[k].bytes,sizeof outbound[k].bytes,&encoded)){
+                    if(roles_result)roles_result(roles_token,-1,NULL,context);roles_token=0;pair_mode=0;
+                }else{
+                    outbound[k].bytes[9]=117; /* Low 373 */
+                    if(!send_packet(fd,outbound[k].bytes,encoded)){
+                        if(roles_result)roles_result(roles_token,-1,NULL,context);roles_token=0;pair_mode=0;
+                    }else{
+                        outbound[k].length=encoded;outbound[k].sequence=next++;outbound[k].attempts=0;
+                        outbound[k].sent_at=now;outbound[k].pending=1;
+                        outbound[k].nearby=outbound[k].session_chat=outbound[k].notice=0;
+                    }
+                }
+                pair_due=0;
+            }
+        }
         if (present && dequeue) {
             sparkles_sl_im_reply_t response;
             size_t j;
@@ -521,6 +572,24 @@ static int grid_session(const sparkles_sl_login_reply_t *login,
                         continue;
                     }
                     memset(&roles,0,sizeof roles);memcpy(roles.group,response.recipient,16);
+                    if(response.role_pair_query){
+                        if(RAND_bytes(roles.request,16)!=1){if(roles_result)roles_result(response.roles_token,-1,NULL,context);continue;}
+                        pair_mode=response.role_pair_query;pair_count=pair_expected=pair_initialized=pair_found=0;
+                        memcpy(pair_role,response.role,16);memcpy(pair_target,response.visitor,16);
+                        roles_token=response.roles_token;roles_started=now;pair_due=now+1;
+                        if(pair_mode>1){
+                            if(!sparkles_sl_role_change(&login->circuit,roles.group,pair_role,pair_target,pair_mode-1,next,outbound[k].bytes,sizeof outbound[k].bytes,&used)||
+                               !send_packet(fd,outbound[k].bytes,used)){
+                                if(roles_result)roles_result(roles_token,-1,NULL,context);
+                                roles_token=0;pair_mode=0;pair_due=0;continue;
+                            }
+                            outbound[k].length=used;outbound[k].sequence=next++;outbound[k].attempts=0;
+                            outbound[k].sent_at=now;outbound[k].pending=1;
+                            outbound[k].nearby=outbound[k].session_chat=outbound[k].notice=0;
+                            pair_due=now+2000;
+                        }
+                        continue;
+                    }
                     if(RAND_bytes(roles.request,16)!=1||
                        !sparkles_sl_roles_request(&login->circuit,roles.group,roles.request,next,outbound[k].bytes,sizeof outbound[k].bytes,&used)||
                        !send_packet(fd,outbound[k].bytes,used)){
@@ -689,6 +758,7 @@ static int grid_session(const sparkles_sl_login_reply_t *login,
             break;
         }
     }
+    free(pair_seen);
     if(roles_token&&roles_result)roles_result(roles_token,-1,NULL,context);
     if(caps_started)atomic_store(&caps.session_stop,1);
     if(caps_started)(void)pthread_join(caps_thread,NULL);

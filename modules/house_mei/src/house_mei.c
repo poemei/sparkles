@@ -236,11 +236,48 @@ static void public_touch(const sl_application_request_t *in,sl_application_reply
  stnlabz_module_result_t rc=host->invoke_service("sparkles.sl.group.invite",&query,sizeof query,&answer,sizeof answer,&used);
  if(rc!=STNLABZ_MODULE_OK||used!=sizeof answer)answer=-1;
  if(answer==2)snprintf(notification.text,sizeof notification.text,"Welcome to House Mei! Your group invitation was queued. Please accept it and touch the kiosk again. Invitation delivery is not yet verified.");
- else if(answer==1)snprintf(notification.text,sizeof notification.text,"Welcome back to House Mei! Your membership is verified. Please contact the House administrator for House, Domme or Subbie tags; automatic tag changes are not yet available.");
+ else if(answer==1)snprintf(notification.text,sizeof notification.text,"Welcome back to House Mei! Your membership is verified. Touch the kiosk with your House Mei group active to choose House, Domme or Subbie. Each tag is managed independently.");
  else if(answer==-2)snprintf(notification.text,sizeof notification.text,"House Mei membership lookup timed out. Please try again.");
  else snprintf(notification.text,sizeof notification.text,"House Mei membership could not be verified. Please contact the administrator.");
  used=0;rc=host->invoke_service("sparkles.sl.application.notify",&notification,sizeof notification,&queued,sizeof queued,&used);
  snprintf(out->text,sizeof out->text,"Public enrollment: %s; visitor IM %s",answer==2?"invite queued":answer==1?"member verified":answer==-2?"membership timeout":"membership capability failed",rc==STNLABZ_MODULE_OK&&used==sizeof queued&&queued?"queued":"not queued");
+}
+static void public_tag(const sl_application_request_t *in,sl_application_reply_t *out)
+{
+ char target[37]={0};const char *comma=strchr(in->body,',');size_t i,used=0;
+ struct {char group[37],target[37];unsigned timeout;} membership={0};
+ struct {char group[37],target[37],role[37];unsigned timeout,change;} pair={0};
+ struct {char target[37],text[400];} note={0};
+ struct {int membership;} member={0};int answer=-1,queued=0;
+ static char last_ids[64][65];static size_t next_id;
+ if(!cfg.enabled||!host||!uuid(cfg.group)||!uuid(in->owner)||!uuid(in->object)||
+    !contains(cfg.admins,cfg.na,in->owner)||!valid_id(in->id)||!comma||comma-in->body!=36||
+    !managed_role(comma+1))goto denied;
+ for(i=0;i<cfg.nk;i++)if(!strcmp(cfg.kiosks[i].object,in->object)&&!strcmp(cfg.kiosks[i].owner,in->owner))break;
+ if(i==cfg.nk)goto denied;
+ memcpy(target,in->body,36);if(!uuid(target))goto denied;
+ for(i=0;i<64;i++)if(!strcmp(last_ids[i],in->id))goto denied;
+ strcpy(last_ids[next_id],in->id);next_id=(next_id+1)%64;
+ strcpy(membership.group,cfg.group);strcpy(membership.target,target);membership.timeout=60;
+ strcpy(note.target,target);
+ if(host->invoke_service("sparkles.sl.group.membership",&membership,sizeof membership,&member,sizeof member,&used)!=STNLABZ_MODULE_OK||
+    used!=sizeof member||member.membership!=1){
+  snprintf(note.text,sizeof note.text,"House Mei membership could not be verified. No tag change submitted.");goto notify;
+ }
+ strcpy(pair.group,cfg.group);strcpy(pair.target,target);strcpy(pair.role,comma+1);pair.timeout=60;
+ pair.change=!strcmp(in->operation,"tag_add")?1:2;
+ used=0;
+ if(host->invoke_service("sparkles.sl.group.role_pair",&pair,sizeof pair,&answer,sizeof answer,&used)==STNLABZ_MODULE_OK&&
+    used==sizeof answer&&answer==(pair.change==1?3:4)){
+  const char *name=!strcmp(pair.role,managed_roles[0])?"House":!strcmp(pair.role,managed_roles[1])?"Domme":"Subbie";
+  snprintf(note.text,sizeof note.text,"%s tag %s verified. Your other tags were not changed by this request.",name,pair.change==1?"assignment":"removal");
+ }else snprintf(note.text,sizeof note.text,"Tag change could not be verified. Check your group roles before retrying.");
+notify:
+ used=0;
+ (void)host->invoke_service("sparkles.sl.application.notify",&note,sizeof note,&queued,sizeof queued,&used);
+ snprintf(out->text,sizeof out->text,"%s",note.text);return;
+denied:
+ snprintf(out->text,sizeof out->text,"Public tag request denied");
 }
 static stnlabz_module_result_t object_request(const void *input,size_t size,
  void *output,size_t capacity,size_t *used,void *unused)
@@ -256,6 +293,11 @@ static stnlabz_module_result_t object_request(const void *input,size_t size,
     !memchr(in->id,0,sizeof in->id)||!memchr(in->operation,0,sizeof in->operation)||
     !memchr(in->body,0,sizeof in->body))return STNLABZ_MODULE_ERR_INVALID_ARGUMENT;
  memset(out,0,sizeof *out);
+ if(!strcmp(in->operation,"tag_add")||!strcmp(in->operation,"tag_remove")){
+  pthread_mutex_lock(&lock);public_tag(in,out);pthread_mutex_unlock(&lock);
+  if(used)*used=sizeof *out;
+  return STNLABZ_MODULE_OK;
+ }
  if(!strcmp(in->operation,"touch")){
   pthread_mutex_lock(&lock);public_touch(in,out);pthread_mutex_unlock(&lock);
   if(used)*used=sizeof *out;return STNLABZ_MODULE_OK;
@@ -330,5 +372,5 @@ static stnlabz_module_result_t stop(void)
  pthread_mutex_lock(&lock);host=NULL;memset(&cfg,0,sizeof cfg);memset(tx,0,sizeof tx);nt=0;pthread_mutex_unlock(&lock);
  return STNLABZ_MODULE_OK;
 }
-static const stnlabz_module_descriptor_t descriptor={"house_mei","House Mei Administration",0,1,9,STNLABZ_MODULE_API_MAJOR,STNLABZ_MODULE_API_MINOR,qualify,start,stop};
+static const stnlabz_module_descriptor_t descriptor={"house_mei","House Mei Administration",0,1,10,STNLABZ_MODULE_API_MAJOR,STNLABZ_MODULE_API_MINOR,qualify,start,stop};
 const stnlabz_module_descriptor_t *stnlabz_module_get_descriptor(void){return &descriptor;}

@@ -13,6 +13,8 @@ typedef struct {
     unsigned int start_group; /* initiate group and wait for session confirmation */
     unsigned int notice; /* official group notice, dialog 32, not session chat */
     uint64_t roles_token;
+    unsigned int role_pair_query; /* 1 read; 2 add; 3 remove */
+    unsigned char role[16];
     uint64_t membership_token; /* nonzero: read-only correlated request */
     unsigned int membership_check; /* GroupMemberData capability query */
     unsigned int invite_group; /* confirmed nonmember: InviteGroupRequest */
