@@ -200,10 +200,14 @@ int sparkles_sl_roles_reply(sparkles_sl_roles_t *state,const unsigned char agent
    if(pos>=n)return -1;
    size_t len=p[pos++];
    if(len>n-pos)return -1;
-   if(len&& (p[pos+len-1]!=0||memchr(p+pos,0,len-1)))return -1;
+   /* Variable 1 fields are length-delimited. Viewer string reader
+    * accepts both terminated and unterminated data. */
    if(j==0&&len){
-    for(size_t k=0;k+1<len;k++)if(p[pos+k]<32||p[pos+k]==127)return -1;
-    memcpy(name,p+pos,len);
+    size_t chars=len;
+    if(p[pos+chars-1]==0)--chars;
+    if(memchr(p+pos,0,chars))return -1;
+    for(size_t k=0;k<chars;k++)if(p[pos+k]<32||p[pos+k]==127)return -1;
+    memcpy(name,p+pos,chars);
    }
    pos+=len;
   }

@@ -28,10 +28,10 @@
  * use the next higher, policy-compliant release boundary. */
 #define SL_MAJOR 0U
 #define SL_MINOR 4U
-#define SL_PATCH 14U
+#define SL_PATCH 15U
 
 #define SL_INBOUND_CAP 128U
-#define SL_OUTBOUND_CAP 8U
+#define SL_OUTBOUND_CAP 32U
 
 static pthread_t worker, dispatcher, show_timer;
 static atomic_int stopping=ATOMIC_VAR_INIT(0);
@@ -92,7 +92,7 @@ static stnlabz_module_result_t membership_service(
 
 
 typedef struct {char group[37];unsigned timeout;} sl_roles_query_t;
-typedef struct {int status;char text[384];} sl_roles_answer_t;
+typedef struct {int status;char text[5000];} sl_roles_answer_t;
 static sl_roles_answer_t roles_answer;
 static uint64_t roles_waiting;
 static int roles_done;
@@ -109,7 +109,7 @@ static void roles_result(uint64_t token,int status,const sparkles_sl_roles_t *ro
     int n=snprintf(roles_answer.text+pos,sizeof roles_answer.text-pos,"%s%s: %s",
        i?"\n":"",roles->names[i][0]?roles->names[i]:"(unnamed)",id);
     if(n<0||(size_t)n>=sizeof roles_answer.text-pos){
-     roles_answer.status=-1;roles_answer.text[0]=0;break;
+     roles_answer.status=-3;roles_answer.text[0]=0;break;
     }pos+=(size_t)n;
    }
    if(!roles->count)snprintf(roles_answer.text,sizeof roles_answer.text,"No roles returned.");
@@ -424,7 +424,7 @@ static void dispatch_group_links_im(const sparkles_sl_private_im_t *im)
 typedef struct {
     char object[37],owner[37],id[65],operation[65],body[511];
 } sl_application_request_t;
-typedef struct { char text[384]; } sl_application_reply_t;
+typedef struct { char text[5000]; } sl_application_reply_t;
 static int dispatch_application(const sparkles_sl_private_im_t *im,uint64_t generation)
 {
     const char *p=im->text,*end;
@@ -467,11 +467,34 @@ static int dispatch_application(const sparkles_sl_private_im_t *im,uint64_t gene
         snprintf(answer.text,sizeof answer.text,"Application request failed or unavailable.");
     memcpy(reply.recipient,im->sender,16U);
     memcpy(reply.conversation,im->sender,16U);
-    snprintf(reply.text,sizeof reply.text,"Request %.64s: %.383s",req.id,answer.text);
+    /* Split verified lists on line boundaries, preserving whole role names
+     * and UUIDs. Reserve the entire batch before queuing any part. */
+    size_t lengths[32],parts=0;
+    const char *cursor=answer.text;
+    while(*cursor&&parts<32U){
+        size_t len=strlen(cursor);
+        if(len>400U){
+            len=400U;
+            while(len&&cursor[len]!='\n')--len;
+            if(!len)break;
+        }
+        lengths[parts++]=len;
+        cursor+=len;if(*cursor=='\n')++cursor;
+    }
+    if(*cursor||!parts){
+        snprintf(answer.text,sizeof answer.text,"Application response exceeds delivery capacity.");
+        parts=1;lengths[0]=strlen(answer.text);
+    }
     pthread_mutex_lock(&qlock);
-    if(!atomic_load(&stopping)&&generation==epoch&&out_count<SL_OUTBOUND_CAP) {
-        outbound[out_tail]=reply;out_tail=(out_tail+1U)%SL_OUTBOUND_CAP;++out_count;
-    } else fprintf(stderr,"[SL] application receipt not queued\n");
+    if(!atomic_load(&stopping)&&generation==epoch&&parts<=SL_OUTBOUND_CAP-out_count) {
+        cursor=answer.text;
+        for(size_t i=0;i<parts;i++){
+            snprintf(reply.text,sizeof reply.text,"Request %.64s [%zu/%zu]: %.*s",
+                     req.id,i+1U,parts,(int)lengths[i],cursor);
+            outbound[out_tail]=reply;out_tail=(out_tail+1U)%SL_OUTBOUND_CAP;++out_count;
+            cursor+=lengths[i];if(*cursor=='\n')++cursor;
+        }
+    } else fprintf(stderr,"[SL] application receipt batch not queued\n");
     pthread_mutex_unlock(&qlock);
     return 1;
 }

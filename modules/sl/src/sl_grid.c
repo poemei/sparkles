@@ -290,6 +290,7 @@ static int grid_session(const sparkles_sl_login_reply_t *login,
             recently_seen[view.sequence % 128U]=view.sequence;
             if(present&&roles_token&&view.message_frequency==2U&&view.message_id==372U){
                 int r=sparkles_sl_roles_reply(&roles,login->circuit.agent,view.payload,view.payload_size);
+                fprintf(stderr,"[SL] role reply bytes=%zu decode=%d collected=%u expected=%u\n",view.payload_size,r,roles.count,roles.expected);
                 if(r==2||r<0){if(roles_result)roles_result(roles_token,r==2?1:-1,&roles,context);roles_token=0;}
             }
             if (view.message_frequency==2U &&
@@ -501,6 +502,9 @@ static int grid_session(const sparkles_sl_login_reply_t *login,
                 size_t used=0U;
                 reliable_t *slot;
                 if(atomic_load(stop))break;
+                size_t free_count=0;
+                for(size_t k=0;k<SL_OUTSTANDING_IM;k++)if(!outbound[k].pending)++free_count;
+                if(!free_count)break;
                 if(pending_action.start_group==2U) {
                     size_t free_slots=0U,k;
                     for(k=0U;k<SL_OUTSTANDING_IM;++k)

@@ -18,6 +18,10 @@ int main(void)
         assert(sparkles_sl_roles_reply(&roles,s.agent,body,86)==2&&roles.count==1);
         body[32]=8;assert(sparkles_sl_roles_reply(&roles,s.agent,body,86)==0);
         body[32]=4;assert(sparkles_sl_roles_reply(&roles,s.agent,body,85)==-1);
+        memset(roles.ids,0,sizeof roles.ids);roles.count=roles.initialized=0;
+        body[69]=1;body[70]='B'; /* length-delimited, no NUL */
+        assert(sparkles_sl_roles_reply(&roles,s.agent,body,85)==2);
+        assert(!strcmp(roles.names[0],"B"));
     }
 
     sparkles_sl_session_t s = {{0},{0},0x12345678U};

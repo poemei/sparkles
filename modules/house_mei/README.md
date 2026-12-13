@@ -11,3 +11,6 @@ With SL 0.4.13, authorized membership requests use the existing GroupMemberData 
 
 ## 0.1.3
 SL 0.4.14 implements read-only GroupRoleDataRequest/Reply (Low 371/372), correlated by simulator agent/group/request UUID and aggregated by distinct role UUID. House Mei returns role names and UUIDs only after a complete reply. Maximum 16 roles and 383 response bytes; overflow is unverified, not partial success. SL and House Mei must be updated together (receipt buffer changed). LSL unchanged. Mutations and individual member roles still unavailable. Tests added; native execution outstanding.
+
+## 0.1.4
+Requires SL 0.4.15. Role result buffer increased to 5000 bytes; complete verified lists are sent in numbered, line-bounded IMs. The decoder accepts length-delimited role names without a trailing NUL, matching viewer string semantics. Added decode diagnostics and queue backpressure. Both modules must be updated together. LSL unchanged. Native and live tests pending.
