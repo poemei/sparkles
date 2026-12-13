@@ -1,6 +1,7 @@
 #ifndef SPARKLES_SL_GRID_H
 #define SPARKLES_SL_GRID_H
 #include <stdatomic.h>
+#include <stdint.h>
 #include "sl_im.h"
 
 typedef struct {
@@ -11,6 +12,7 @@ typedef struct {
     unsigned int nearby; /* deliver in public channel-zero ChatFromViewer */
     unsigned int start_group; /* initiate group and wait for session confirmation */
     unsigned int notice; /* official group notice, dialog 32, not session chat */
+    uint64_t membership_token; /* nonzero: read-only correlated request */
     unsigned int membership_check; /* GroupMemberData capability query */
     unsigned int invite_group; /* confirmed nonmember: InviteGroupRequest */
     unsigned char visitor[16]; /* target for check/invitation */
@@ -34,6 +36,7 @@ typedef int (*sparkles_sl_group_invite_authorize_fn)(
 typedef struct sparkles_sl_membership_request_tag {
     unsigned char group[16];
     unsigned char visitor[16];
+    uint64_t token;
 } sparkles_sl_membership_request_t;
 typedef void (*sparkles_sl_membership_result_fn)(
     const sparkles_sl_membership_request_t *request,

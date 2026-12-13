@@ -28,7 +28,7 @@
  * use the next higher, policy-compliant release boundary. */
 #define SL_MAJOR 0U
 #define SL_MINOR 4U
-#define SL_PATCH 12U
+#define SL_PATCH 13U
 
 #define SL_INBOUND_CAP 128U
 #define SL_OUTBOUND_CAP 8U
@@ -47,6 +47,49 @@ static const stnlabz_module_host_t *module_host;
 static char active_private[128];
 static int group_service_registered;
 static int notice_service_registered;
+static pthread_cond_t member_ready=PTHREAD_COND_INITIALIZER;
+static uint64_t member_serial,member_waiting;
+static int member_answer,member_done;
+static _Thread_local int application_context;
+typedef struct { char group[37],target[37]; unsigned timeout; } sl_member_query_t;
+typedef struct { int membership; } sl_member_answer_t;
+static stnlabz_module_result_t membership_service(
+ const void *input,size_t size,void *output,size_t capacity,size_t *used,void *unused)
+{
+ const sl_member_query_t *in=input;
+ sl_member_answer_t *out=output;
+ sparkles_sl_im_reply_t action={0};
+ struct timespec deadline;
+ unsigned char zero[16]={0};
+ (void)unused;
+ if(used)*used=0;
+ if(!in||size!=sizeof *in||!out||capacity<sizeof *out||
+    !memchr(in->group,0,sizeof in->group)||!memchr(in->target,0,sizeof in->target)||
+    !in->timeout||in->timeout>60U||
+    !sparkles_sl_uuid_parse(in->group,action.recipient)||
+    !sparkles_sl_uuid_parse(in->target,action.visitor)||
+    !memcmp(action.recipient,zero,16)||!memcmp(action.visitor,zero,16))
+    return STNLABZ_MODULE_ERR_INVALID_ARGUMENT;
+ if(!application_context)return STNLABZ_MODULE_ERR_NOT_AUTHORIZED;
+ if(clock_gettime(CLOCK_REALTIME,&deadline))return STNLABZ_MODULE_ERR_INVALID_STATE;
+ deadline.tv_sec+=in->timeout;
+ pthread_mutex_lock(&qlock);
+ if(atomic_load(&stopping)||!atomic_load(&sl_present)||member_waiting||out_count>=SL_OUTBOUND_CAP){
+    pthread_mutex_unlock(&qlock);return STNLABZ_MODULE_ERR_INVALID_STATE;
+ }
+ if(++member_serial==0)++member_serial;
+ member_waiting=member_serial;member_done=0;member_answer=-1;
+ action.membership_token=member_waiting;action.membership_check=1U;
+ outbound[out_tail]=action;out_tail=(out_tail+1U)%SL_OUTBOUND_CAP;++out_count;
+ while(!member_done&&!atomic_load(&stopping))
+    if(pthread_cond_timedwait(&member_ready,&qlock,&deadline))break;
+ out->membership=member_done?member_answer:-2;
+ member_waiting=0;
+ pthread_mutex_unlock(&qlock);
+ if(used)*used=sizeof *out;
+ return STNLABZ_MODULE_OK;
+}
+
 
 /* A simulator-authenticated private IM is dispatched synchronously by
  * this worker. IRC and group speakers cannot impersonate this context. */
@@ -231,7 +274,14 @@ static void enqueue_membership_result(
     sparkles_sl_im_reply_t action={0};
     int queued=0;
     (void)unused;
-    if(!request||result!=0)return;
+    if(!request)return;
+    if(request->token){
+        pthread_mutex_lock(&qlock);
+        if(member_waiting==request->token){member_answer=result;member_done=1;pthread_cond_signal(&member_ready);}
+        pthread_mutex_unlock(&qlock);
+        return;
+    }
+    if(result!=0)return;
     memcpy(action.recipient,request->group,16U);
     memcpy(action.visitor,request->visitor,16U);
     action.invite_group=1U;
@@ -354,7 +404,9 @@ static int dispatch_application(const sparkles_sl_private_im_t *im,uint64_t gene
     memcpy(req.owner,owner,sizeof req.owner);
     sparkles_sl_uuid_format(im->conversation,req.object);
     if(snprintf(service,sizeof service,"sparkles.%s.sl.object",module)>=(int)sizeof service)return 1;
+    application_context=1;
     rc=module_host->invoke_service(service,&req,sizeof req,&answer,sizeof answer,&used);
+    application_context=0;
     if(rc!=STNLABZ_MODULE_OK||used!=sizeof answer||
        !memchr(answer.text,0,sizeof answer.text)||!answer.text[0])
         snprintf(answer.text,sizeof answer.text,"Application request failed or unavailable.");
@@ -481,6 +533,7 @@ static void reset_queues(void *unused)
     (void)unused;
     pthread_mutex_lock(&qlock);
     ++epoch;
+    if(member_waiting){member_answer=-1;member_done=1;pthread_cond_signal(&member_ready);}
     memset(inbound,0,sizeof inbound);
     memset(outbound,0,sizeof outbound);
     memset(active_private,0,sizeof active_private);
@@ -1072,6 +1125,16 @@ static stnlabz_module_result_t sl_start(const stnlabz_module_host_t *host)
         return STNLABZ_MODULE_ERR_START_FAILED;
     }
     show_timer_started=1;
+    if(!host->register_service("sparkles.sl.group.membership",membership_service,NULL)){
+        atomic_store(&stopping,1);
+        pthread_mutex_lock(&qlock);pthread_cond_broadcast(&ready);pthread_cond_broadcast(&member_ready);pthread_mutex_unlock(&qlock);
+        (void)pthread_join(worker,NULL);(void)pthread_join(dispatcher,NULL);(void)pthread_join(show_timer,NULL);
+        worker_started=dispatcher_started=show_timer_started=0;
+        (void)host->unregister_service(SPARKLES_SL_NOTICE_SEND_SERVICE,NULL);
+        (void)host->unregister_service(SPARKLES_SL_GROUP_START_SERVICE,NULL);
+        notice_service_registered=group_service_registered=0;module_host=NULL;
+        return STNLABZ_MODULE_ERR_START_FAILED;
+    }
     fprintf(stderr,"[SL] native C grid/IM workers started; avatar presence not yet established\n");
     return STNLABZ_MODULE_OK;
 }
@@ -1084,6 +1147,7 @@ static stnlabz_module_result_t sl_stop(void)
     pthread_mutex_lock(&qlock);
     pthread_cond_broadcast(&ready);
     pthread_mutex_unlock(&qlock);
+    pthread_mutex_lock(&qlock);pthread_cond_broadcast(&member_ready);pthread_mutex_unlock(&qlock);
     if (pthread_join(worker,NULL)!=0) ok=0;
     if (pthread_join(dispatcher,NULL)!=0) ok=0;
     if (pthread_join(show_timer,NULL)!=0) ok=0;
@@ -1091,6 +1155,7 @@ static stnlabz_module_result_t sl_stop(void)
     worker_started=dispatcher_started=show_timer_started=0;
     atomic_store(&sl_present,0);
     reset_queues(NULL);
+    if(module_host && !module_host->unregister_service("sparkles.sl.group.membership",NULL))return STNLABZ_MODULE_ERR_STOP_FAILED;
     if(notice_service_registered && module_host) {
         (void)module_host->unregister_service(SPARKLES_SL_NOTICE_SEND_SERVICE,NULL);
         notice_service_registered=0;

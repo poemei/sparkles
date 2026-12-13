@@ -5,3 +5,6 @@ Independent application module. Requires SL 0.4.12 for STNGRID1 object ingress. 
 Configure Sparkles avatar UUID in LSL; configure the disabled-by-default House Mei policy separately. Explicit admin, kiosk object/owner, group and operation permissions are required. No real group administrative operations are implemented by this increment. Authorized requests return unverified; missing permissions fail closed. Receipt delivery remains unverified. The bounded transaction ledger has 64 entries per activation. No configuration is overwritten by installation.
 
 Verification: make clean all test in each module; operator tests separately. No live deployment performed.
+
+## 0.1.2
+With SL 0.4.13, authorized membership requests use the existing GroupMemberData capability through a correlated read-only service. No invitation is triggered by this lookup. The dispatcher waits at most 60 seconds (or the configured shorter timeout); unavailable, incomplete and timed-out responses are unverified. Roles and mutations remain unavailable. Source only; native and simulator verification outstanding.

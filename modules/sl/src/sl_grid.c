@@ -505,6 +505,11 @@ static int grid_session(const sparkles_sl_login_reply_t *login,
                 if(response.membership_check) {
                     if(!caps_started) {
                         report("membership check unavailable: capability worker offline");
+                        if(response.membership_token && membership_result) {
+                            sparkles_sl_membership_request_t failed={0};
+                            failed.token=response.membership_token;
+                            membership_result(&failed,-1,context);
+                        }
                         continue;
                     }
                     pthread_mutex_lock(&membership_lock);
@@ -512,9 +517,17 @@ static int grid_session(const sparkles_sl_login_reply_t *login,
                         sparkles_sl_membership_request_t *job=&memberships[member_tail];
                         memcpy(job->group,response.recipient,16U);
                         memcpy(job->visitor,response.visitor,16U);
+                        job->token=response.membership_token;
                         member_tail=(member_tail+1U)%SPARKLES_SL_MEMBER_QUEUE_MAX;
                         ++member_count;
-                    } else report("membership request queue full; no invitation");
+                    } else {
+                        report("membership request queue full; no invitation");
+                        if(response.membership_token && membership_result) {
+                            sparkles_sl_membership_request_t failed={0};
+                            failed.token=response.membership_token;
+                            membership_result(&failed,-1,context);
+                        }
+                    }
                     pthread_mutex_unlock(&membership_lock);
                     continue;
                 }
