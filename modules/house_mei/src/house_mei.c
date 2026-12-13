@@ -237,9 +237,10 @@ static void public_touch(const sl_application_request_t *in,sl_application_reply
  if(rc!=STNLABZ_MODULE_OK||used!=sizeof answer)answer=-1;
  if(answer==2)snprintf(notification.text,sizeof notification.text,"Welcome to House Mei! Your group invitation was queued. Please accept it and touch the kiosk again. Invitation delivery is not yet verified.");
  else if(answer==1)snprintf(notification.text,sizeof notification.text,"Welcome back to House Mei! Your membership is verified. Please contact the House administrator for House, Domme or Subbie tags; automatic tag changes are not yet available.");
- else snprintf(notification.text,sizeof notification.text,"House Mei membership could not be verified. Please try again or contact the administrator.");
+ else if(answer==-2)snprintf(notification.text,sizeof notification.text,"House Mei membership lookup timed out. Please try again.");
+ else snprintf(notification.text,sizeof notification.text,"House Mei membership could not be verified. Please contact the administrator.");
  used=0;rc=host->invoke_service("sparkles.sl.application.notify",&notification,sizeof notification,&queued,sizeof queued,&used);
- snprintf(out->text,sizeof out->text,"Public enrollment: %s; visitor IM %s",answer==2?"invite queued":answer==1?"member verified":"unverified",rc==STNLABZ_MODULE_OK&&used==sizeof queued&&queued?"queued":"not queued");
+ snprintf(out->text,sizeof out->text,"Public enrollment: %s; visitor IM %s",answer==2?"invite queued":answer==1?"member verified":answer==-2?"membership timeout":"membership capability failed",rc==STNLABZ_MODULE_OK&&used==sizeof queued&&queued?"queued":"not queued");
 }
 static stnlabz_module_result_t object_request(const void *input,size_t size,
  void *output,size_t capacity,size_t *used,void *unused)
@@ -329,5 +330,5 @@ static stnlabz_module_result_t stop(void)
  pthread_mutex_lock(&lock);host=NULL;memset(&cfg,0,sizeof cfg);memset(tx,0,sizeof tx);nt=0;pthread_mutex_unlock(&lock);
  return STNLABZ_MODULE_OK;
 }
-static const stnlabz_module_descriptor_t descriptor={"house_mei","House Mei Administration",0,1,7,STNLABZ_MODULE_API_MAJOR,STNLABZ_MODULE_API_MINOR,qualify,start,stop};
+static const stnlabz_module_descriptor_t descriptor={"house_mei","House Mei Administration",0,1,8,STNLABZ_MODULE_API_MAJOR,STNLABZ_MODULE_API_MINOR,qualify,start,stop};
 const stnlabz_module_descriptor_t *stnlabz_module_get_descriptor(void){return &descriptor;}

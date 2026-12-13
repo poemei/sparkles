@@ -10,7 +10,7 @@
 #include <string.h>
 #include <time.h>
 
-#define CAPS_RESPONSE_MAX (256U*1024U)
+#define CAPS_RESPONSE_MAX (4U*1024U*1024U)
 #define CAPS_SESSION_MAX 64U
 
 typedef struct {
@@ -84,7 +84,7 @@ static long caps_post(caps_state_t *state,const char *url,const char *body,
        curl_easy_setopt(curl,CURLOPT_WRITEFUNCTION,collect)!=CURLE_OK ||
        curl_easy_setopt(curl,CURLOPT_WRITEDATA,result)!=CURLE_OK ||
        curl_easy_setopt(curl,CURLOPT_CONNECTTIMEOUT,10L)!=CURLE_OK ||
-       curl_easy_setopt(curl,CURLOPT_TIMEOUT,event_poll?40L:20L)!=CURLE_OK ||
+       curl_easy_setopt(curl,CURLOPT_TIMEOUT,event_poll?5L:20L)!=CURLE_OK ||
        curl_easy_setopt(curl,CURLOPT_SSL_VERIFYPEER,1L)!=CURLE_OK ||
        curl_easy_setopt(curl,CURLOPT_SSL_VERIFYHOST,2L)!=CURLE_OK ||
        curl_easy_setopt(curl,CURLOPT_FOLLOWLOCATION,0L)!=CURLE_OK ||
@@ -95,6 +95,7 @@ static long caps_post(caps_state_t *state,const char *url,const char *body,
         goto done;
     rc=curl_easy_perform(curl);
     if(rc==CURLE_OK) (void)curl_easy_getinfo(curl,CURLINFO_RESPONSE_CODE,&status);
+    else if(!event_poll)fprintf(stderr,"[SL CAPS] request transport error curl=%d bytes=%zu\n",(int)rc,result->length);
 done:
     curl_slist_free_all(headers);
     curl_easy_cleanup(curl);
@@ -396,12 +397,14 @@ static int membership_response(caps_state_t *state,const char *body,
     long member_count;
     unsigned int seen=0U;
     int found=0,answer=-1;
+    const char *reason="invalid LLSD";
     sparkles_sl_uuid_format(request->group,wanted_group);
     sparkles_sl_uuid_format(request->visitor,wanted_visitor);
     memcpy(scratch,state->worker->agent,16U);
     sparkles_sl_uuid_format(scratch,wanted_agent);
     root=llsd_map(body,length,&doc);
-    if(!root)return -1;
+    if(!root){caps_log("membership response invalid LLSD");return -1;}
+    reason="group identity/count missing or mismatched";
     if(!map_text(root,"group_id",group,sizeof group) ||
        !map_text(root,"member_count",count_text,sizeof count_text) ||
        strcmp(group,wanted_group))goto done;
@@ -410,10 +413,12 @@ static int membership_response(caps_state_t *state,const char *body,
     if(map_get(root,"agent_id") &&
        (!map_text(root,"agent_id",agent,sizeof agent) ||
         strcmp(agent,wanted_agent)))goto done;
+    reason="invalid member count";
     errno=0;
     member_count=strtol(count_text,&end,10);
     if(errno||end==count_text||*end||member_count<0||
        member_count>1000000L)goto done;
+    reason="member map missing or malformed";
     members=map_get(root,"members");
     if(!members||xmlStrcmp(members->name,BAD_CAST "map"))goto done;
     for(node=first_element(members);node;node=node->next) {
@@ -435,8 +440,11 @@ static int membership_response(caps_state_t *state,const char *body,
         ++seen;
         node=value;
     }
+    reason="member count mismatch";
     if((long)seen==member_count)answer=found?1:0;
+    if(answer<0)fprintf(stderr,"[SL CAPS] membership count expected=%ld seen=%u\n",member_count,seen);
  done:
+    if(answer<0)fprintf(stderr,"[SL CAPS] membership rejected: %s\n",reason);
     xmlFreeDoc(doc);
     return answer;
 }
@@ -470,6 +478,8 @@ static void poll_membership(caps_state_t *state,caps_body_t *response)
         }
     }
     if(stopped(state))return;
+    if(!valid_cap_url(state->member_url))caps_log("GroupMemberData capability missing");
+    else fprintf(stderr,"[SL CAPS] GroupMemberData HTTP=%ld bytes=%zu\n",status,response->length);
     fprintf(stderr,
       "[SL CAPS] group membership check: %s; invitation %s\n",
       result==1?"member":result==0?"confirmed nonmember":"unknown",
