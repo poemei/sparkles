@@ -12,6 +12,7 @@ typedef struct {
     unsigned int nearby; /* deliver in public channel-zero ChatFromViewer */
     unsigned int start_group; /* initiate group and wait for session confirmation */
     unsigned int notice; /* official group notice, dialog 32, not session chat */
+    uint64_t roles_token;
     uint64_t membership_token; /* nonzero: read-only correlated request */
     unsigned int membership_check; /* GroupMemberData capability query */
     unsigned int invite_group; /* confirmed nonmember: InviteGroupRequest */
@@ -42,6 +43,8 @@ typedef void (*sparkles_sl_membership_result_fn)(
     const sparkles_sl_membership_request_t *request,
     int result,void *context);
 
+typedef void (*sparkles_sl_roles_result_fn)(uint64_t,int,const sparkles_sl_roles_t *,void *);
+
 /* Native-C grid loop. Socket belongs ONLY to this network thread.
  * Core inference is invoked by the owning module's separate dispatcher. */
 void sparkles_sl_grid_run(atomic_int *stop,
@@ -51,5 +54,6 @@ void sparkles_sl_grid_run(atomic_int *stop,
                           sparkles_sl_presence_fn presence,
                           sparkles_sl_group_invite_authorize_fn authorize_invite,
                           sparkles_sl_membership_result_fn membership_result,
+                          sparkles_sl_roles_result_fn roles_result,
                           void *context);
 #endif

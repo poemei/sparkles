@@ -169,3 +169,53 @@ int sparkles_sl_packet_view(const unsigned char *packet, size_t length,
     view->payload_size = dst - message_start;
     return 1;
 }
+
+int sparkles_sl_roles_request(const sparkles_sl_session_t *s,const unsigned char group[16],
+ const unsigned char request[16],uint32_t seq,unsigned char *out,size_t cap,size_t *used)
+{
+ if(used)*used=0;
+ if(!s||!group||!request||!out||!used||cap<74U||!seq)return 0;
+ memset(out,0,74U);out[0]=SPARKLES_SL_FLAG_RELIABLE;put_u32be(out+1,seq);
+ out[6]=out[7]=255;out[8]=1;out[9]=115;
+ memcpy(out+10,s->agent,16);memcpy(out+26,s->session,16);
+ memcpy(out+42,group,16);memcpy(out+58,request,16);*used=74;return 1;
+}
+static uint32_t roles_u32(const unsigned char *p)
+{return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
+int sparkles_sl_roles_reply(sparkles_sl_roles_t *state,const unsigned char agent[16],
+ const unsigned char *p,size_t n)
+{
+ if(!state||!agent||!p||n<48U||memcmp(p,agent,16)||memcmp(p+16,state->group,16)||
+    memcmp(p+32,state->request,16))return 0;
+ if(n<53U)return -1;
+ sparkles_sl_roles_t next=*state;
+ unsigned int expected=roles_u32(p+48),blocks=p[52];size_t pos=53;
+ if(expected>SL_ROLE_MAX||(next.initialized&&next.expected!=expected))return -1;
+ next.expected=expected;next.initialized=1;
+ for(unsigned int i=0;i<blocks;i++){
+  unsigned char id[16];char name[256]={0};
+  if(n-pos<16)return -1;
+  memcpy(id,p+pos,16);pos+=16;
+  for(unsigned int j=0;j<3;j++){
+   if(pos>=n)return -1;
+   size_t len=p[pos++];
+   if(len>n-pos)return -1;
+   if(len&& (p[pos+len-1]!=0||memchr(p+pos,0,len-1)))return -1;
+   if(j==0&&len){
+    for(size_t k=0;k+1<len;k++)if(p[pos+k]<32||p[pos+k]==127)return -1;
+    memcpy(name,p+pos,len);
+   }
+   pos+=len;
+  }
+  if(n-pos<12)return -1;
+  pos+=12;
+  unsigned int k;
+  for(k=0;k<next.count;k++)if(!memcmp(next.ids[k],id,16))break;
+  if(k==next.count){
+   if(k>=expected)return -1;
+   memcpy(next.ids[k],id,16);memcpy(next.names[k],name,sizeof name);next.count++;
+  }else if(strcmp(next.names[k],name))return -1;
+ }
+ if(pos!=n)return -1;
+ *state=next;return next.count==next.expected?2:1;
+}

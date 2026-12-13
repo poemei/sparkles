@@ -37,4 +37,16 @@ int sparkles_sl_complete_movement(const sparkles_sl_session_t *session,
 int sparkles_sl_packet_view(const unsigned char *packet, size_t length,
                             unsigned char *decoded, size_t capacity,
                             sparkles_sl_packet_view_t *view);
+/* GroupRoleDataRequest/Reply Low 371/372. Aggregate by distinct role UUID. */
+#define SL_ROLE_MAX 16U
+typedef struct {
+ unsigned char group[16],request[16];
+ unsigned int expected,count,initialized;
+ unsigned char ids[SL_ROLE_MAX][16];
+ char names[SL_ROLE_MAX][256];
+} sparkles_sl_roles_t;
+int sparkles_sl_roles_request(const sparkles_sl_session_t *,const unsigned char group[16],
+ const unsigned char request[16],uint32_t,unsigned char *,size_t,size_t *);
+int sparkles_sl_roles_reply(sparkles_sl_roles_t *,const unsigned char agent[16],
+ const unsigned char *,size_t);
 #endif

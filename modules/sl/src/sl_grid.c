@@ -15,6 +15,7 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+#include <openssl/rand.h>
 
 #define SL_RETRY_MS 1000U
 #define SL_MAX_RESENDS 3U
@@ -227,6 +228,7 @@ static int grid_session(const sparkles_sl_login_reply_t *login,
                         sparkles_sl_presence_fn presence,
                         sparkles_sl_group_invite_authorize_fn authorize_invite,
                         sparkles_sl_membership_result_fn membership_result,
+                        sparkles_sl_roles_result_fn roles_result,
                         void *context)
 {
     struct sockaddr_in sim = {0};
@@ -243,6 +245,7 @@ static int grid_session(const sparkles_sl_login_reply_t *login,
     sparkles_sl_membership_request_t memberships[SPARKLES_SL_MEMBER_QUEUE_MAX]={0};
     unsigned int member_head=0U,member_tail=0U,member_count=0U;
     reliable_t outbound[SL_OUTSTANDING_IM]={0};
+    sparkles_sl_roles_t roles={0};uint64_t roles_token=0,roles_started=0;
     uint32_t next=1U, recently_seen[128]={0};
     unsigned char ping=0U;
     unsigned char avatar_position[12]={0};
@@ -285,6 +288,10 @@ static int grid_session(const sparkles_sl_login_reply_t *login,
             }
             if (duplicate) continue;
             recently_seen[view.sequence % 128U]=view.sequence;
+            if(present&&roles_token&&view.message_frequency==2U&&view.message_id==372U){
+                int r=sparkles_sl_roles_reply(&roles,login->circuit.agent,view.payload,view.payload_size);
+                if(r==2||r<0){if(roles_result)roles_result(roles_token,r==2?1:-1,&roles,context);roles_token=0;}
+            }
             if (view.message_frequency==2U &&
                 view.message_id==SPARKLES_SL_IM_MESSAGE_ID) {
                 sparkles_sl_private_im_t im;
@@ -484,6 +491,7 @@ static int grid_session(const sparkles_sl_login_reply_t *login,
                 pending_active=0;
             }
         }
+        if(roles_token&&now-roles_started>=60000U){if(roles_result)roles_result(roles_token,-2,NULL,context);roles_token=0;}
         if (present && dequeue) {
             sparkles_sl_im_reply_t response;
             size_t j;
@@ -502,6 +510,25 @@ static int grid_session(const sparkles_sl_login_reply_t *login,
                     memset(&pending_action,0,sizeof pending_action);
                     response.start_group=0U;
                 } else if(!dequeue(&response,context))break;
+                if(response.roles_token){
+                    size_t k;for(k=0;k<SL_OUTSTANDING_IM;k++)if(!outbound[k].pending)break;
+                    if(roles_token||k==SL_OUTSTANDING_IM){
+                        if(roles_result)roles_result(response.roles_token,-1,NULL,context);
+                        continue;
+                    }
+                    memset(&roles,0,sizeof roles);memcpy(roles.group,response.recipient,16);
+                    if(RAND_bytes(roles.request,16)!=1||
+                       !sparkles_sl_roles_request(&login->circuit,roles.group,roles.request,next,outbound[k].bytes,sizeof outbound[k].bytes,&used)||
+                       !send_packet(fd,outbound[k].bytes,used)){
+                        if(roles_result)roles_result(response.roles_token,-1,NULL,context);
+                        continue;
+                    }
+                    outbound[k].length=used;outbound[k].sequence=next++;outbound[k].attempts=0;
+                    outbound[k].sent_at=now;outbound[k].pending=1;
+                    outbound[k].nearby=outbound[k].session_chat=outbound[k].notice=0;
+                    roles_token=response.roles_token;roles_started=now;
+                    continue;
+                }
                 if(response.membership_check) {
                     if(!caps_started) {
                         report("membership check unavailable: capability worker offline");
@@ -658,6 +685,7 @@ static int grid_session(const sparkles_sl_login_reply_t *login,
             break;
         }
     }
+    if(roles_token&&roles_result)roles_result(roles_token,-1,NULL,context);
     if(caps_started)atomic_store(&caps.session_stop,1);
     if(caps_started)(void)pthread_join(caps_thread,NULL);
     pthread_mutex_destroy(&group_lock);
@@ -674,6 +702,7 @@ void sparkles_sl_grid_run(atomic_int *stop,
                           sparkles_sl_presence_fn presence,
                           sparkles_sl_group_invite_authorize_fn authorize_invite,
                           sparkles_sl_membership_result_fn membership_result,
+                        sparkles_sl_roles_result_fn roles_result,
                           void *context)
 {
     while (!atomic_load(stop)) {
@@ -685,7 +714,7 @@ void sparkles_sl_grid_run(atomic_int *stop,
         } else {
             report("grid login response accepted; attempting simulator circuit");
             (void)grid_session(&login,stop,ingress,dequeue,presence,
-                               authorize_invite,membership_result,context);
+                               authorize_invite,membership_result,roles_result,context);
         }
         memset(&login,0,sizeof login);
         if (!atomic_load(stop)) pause_stop(stop,10000U);

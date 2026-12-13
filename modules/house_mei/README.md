@@ -8,3 +8,6 @@ Verification: make clean all test in each module; operator tests separately. No 
 
 ## 0.1.2
 With SL 0.4.13, authorized membership requests use the existing GroupMemberData capability through a correlated read-only service. No invitation is triggered by this lookup. The dispatcher waits at most 60 seconds (or the configured shorter timeout); unavailable, incomplete and timed-out responses are unverified. Roles and mutations remain unavailable. Source only; native and simulator verification outstanding.
+
+## 0.1.3
+SL 0.4.14 implements read-only GroupRoleDataRequest/Reply (Low 371/372), correlated by simulator agent/group/request UUID and aggregated by distinct role UUID. House Mei returns role names and UUIDs only after a complete reply. Maximum 16 roles and 383 response bytes; overflow is unverified, not partial success. SL and House Mei must be updated together (receipt buffer changed). LSL unchanged. Mutations and individual member roles still unavailable. Tests added; native execution outstanding.

@@ -130,6 +130,18 @@ static void evaluate_verified(const hm_request *r,hm_reply *out)
   else if(response.membership==0)result(&t->reply,HM_VERIFIED,"Verified nonmember");
   else if(response.membership==-2)result(&t->reply,HM_TIMEOUT,"Membership lookup timed out; outcome unverified");
   else result(&t->reply,HM_UNVERIFIED,"Membership response unavailable or incomplete");
+ }else if(r->operation==HM_ROLES&&host){
+  struct {char group[37];unsigned timeout;} query={0};
+  struct {int status;char text[384];} response={0};
+  size_t used=0;strcpy(query.group,cfg.group);query.timeout=cfg.timeout>60U?60U:cfg.timeout;
+  result(&t->reply,HM_PENDING,"role discovery pending");
+  stnlabz_module_result_t rc=host->invoke_service("sparkles.sl.group.roles",&query,sizeof query,&response,sizeof response,&used);
+  if(rc!=STNLABZ_MODULE_OK||used!=sizeof response)
+   result(&t->reply,HM_UNVERIFIED,"role discovery service unavailable");
+  else if(response.status==1&&memchr(response.text,0,sizeof response.text)&&response.text[0])
+   result(&t->reply,HM_VERIFIED,response.text);
+  else if(response.status==-2)result(&t->reply,HM_TIMEOUT,"Role discovery timed out; outcome unverified");
+  else result(&t->reply,HM_UNVERIFIED,"Role reply incomplete, invalid, or exceeds output capacity");
  }else result(&t->reply,HM_UNVERIFIED,"SL executive service unavailable; no request submitted");
  *out=t->reply;
  fprintf(stderr,"[HOUSE_MEI] operation=%s state=%d request=%s\n",ops[r->operation],out->state,r->id);
@@ -140,7 +152,7 @@ static void evaluate_verified(const hm_request *r,hm_reply *out)
 typedef struct {
  char object[37],owner[37],id[65],operation[65],body[511];
 } sl_application_request_t;
-typedef struct { char text[128]; } sl_application_reply_t;
+typedef struct { char text[384]; } sl_application_reply_t;
 static stnlabz_module_result_t object_request(const void *input,size_t size,
  void *output,size_t capacity,size_t *used,void *unused)
 {
@@ -183,7 +195,7 @@ static stnlabz_module_result_t status(const stnlabz_module_command_t *cmd,
  pthread_mutex_lock(&lock);
  int enabled=cfg.enabled;
  pthread_mutex_unlock(&lock);
- return reply(ctx,enabled?"House Mei enabled; membership lookup available with compatible SL; other operations unavailable.":"House Mei disabled; no administrative actions permitted.")?STNLABZ_MODULE_OK:STNLABZ_MODULE_ERR_INVALID_STATE;
+ return reply(ctx,enabled?"House Mei enabled; membership and role lookup available with compatible SL; mutations unavailable.":"House Mei disabled; no administrative actions permitted.")?STNLABZ_MODULE_OK:STNLABZ_MODULE_ERR_INVALID_STATE;
 }
 static stnlabz_module_result_t qualify(stnlabz_module_qualification_result_t *q)
 {
@@ -219,5 +231,5 @@ static stnlabz_module_result_t stop(void)
  pthread_mutex_lock(&lock);host=NULL;memset(&cfg,0,sizeof cfg);memset(tx,0,sizeof tx);nt=0;pthread_mutex_unlock(&lock);
  return STNLABZ_MODULE_OK;
 }
-static const stnlabz_module_descriptor_t descriptor={"house_mei","House Mei Administration",0,1,2,STNLABZ_MODULE_API_MAJOR,STNLABZ_MODULE_API_MINOR,qualify,start,stop};
+static const stnlabz_module_descriptor_t descriptor={"house_mei","House Mei Administration",0,1,3,STNLABZ_MODULE_API_MAJOR,STNLABZ_MODULE_API_MINOR,qualify,start,stop};
 const stnlabz_module_descriptor_t *stnlabz_module_get_descriptor(void){return &descriptor;}

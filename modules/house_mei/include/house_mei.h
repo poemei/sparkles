@@ -9,5 +9,5 @@ typedef struct {
  char id[65], object[HM_UUID], owner[HM_UUID], actor[HM_UUID], target[HM_UUID], role[HM_UUID];
  hm_op operation;
 } hm_request;
-typedef struct { hm_state state; char detail[128]; } hm_reply;
+typedef struct { hm_state state; char detail[384]; } hm_reply;
 #endif

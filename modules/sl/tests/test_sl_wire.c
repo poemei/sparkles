@@ -5,6 +5,21 @@
 
 int main(void)
 {
+    {
+        sparkles_sl_session_t s={0};sparkles_sl_roles_t roles={0};
+        unsigned char packet[1200]={0},body[96]={0};size_t used=0;
+        s.agent[0]=1;s.session[0]=2;roles.group[0]=3;roles.request[0]=4;
+        assert(sparkles_sl_roles_request(&s,roles.group,roles.request,7,packet,sizeof packet,&used));
+        assert(used==74&&packet[8]==1&&packet[9]==115&&packet[58]==4);
+        memcpy(body,s.agent,16);memcpy(body+16,roles.group,16);memcpy(body+32,roles.request,16);
+        body[48]=1;body[52]=1;body[53]=5;body[69]=2;body[70]='A';body[71]=0;
+        assert(sparkles_sl_roles_reply(&roles,s.agent,body,86)==2);
+        assert(roles.count==1&&!strcmp(roles.names[0],"A"));
+        assert(sparkles_sl_roles_reply(&roles,s.agent,body,86)==2&&roles.count==1);
+        body[32]=8;assert(sparkles_sl_roles_reply(&roles,s.agent,body,86)==0);
+        body[32]=4;assert(sparkles_sl_roles_reply(&roles,s.agent,body,85)==-1);
+    }
+
     sparkles_sl_session_t s = {{0},{0},0x12345678U};
     unsigned char packet[1200], decoded[1200], uuid[16];
     char formatted[37];
