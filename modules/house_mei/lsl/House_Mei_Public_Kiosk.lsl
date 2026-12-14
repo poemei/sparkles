@@ -1,8 +1,18 @@
-// House Mei public kiosk v0.1.4
+// House Mei combined terminal v0.1.5
+// Administrator identity is the actual touching avatar, never group membership.
+// Install as the only terminal script; do not run the legacy admin script alongside it.
 // Set object group to House Mei. Active group is a UI hint only;
 // Sparkles independently verifies actual membership before any mutation.
 string SPARKLES_NAME = "MsSparkles Resident";
+key ADMIN = "c6fd0e08-3e70-4c6c-b4d5-c115e63a4134";
 key agent;
+integer adminChannel;
+integer phase;
+integer deadline;
+string operation;
+key target;
+key role;
+key requestId;
 key lookup;
 integer channel;
 list visitors;
@@ -13,6 +23,94 @@ send(key visitor,string op,string extra)
 {
     llInstantMessage(agent,"STNGRID1|"+(string)llGenerateKey()+"|@house_mei|"+op+"|"+(string)visitor+extra);
 }
+integer validUUID(string value)
+{
+    if (llStringLength(value) != 36 || (key)value == NULL_KEY) return FALSE;
+    integer i;
+    for (i = 0; i < 36; ++i)
+    {
+        string c = llGetSubString(value,i,i);
+        if (i == 8 || i == 13 || i == 18 || i == 23)
+        {
+            if (c != "-") return FALSE;
+        }
+        else if (llSubStringIndex("0123456789abcdef",c) == -1) return FALSE;
+    }
+    return TRUE;
+}
+clear()
+{
+    phase = 0;
+    operation = "";
+    target = NULL_KEY;
+    role = NULL_KEY;
+    requestId = NULL_KEY;
+    
+}
+prompt(string message, list buttons)
+{
+    deadline = llGetUnixTime() + 60;
+    
+    llDialog(ADMIN,message,buttons,adminChannel);
+}
+entry(string message)
+{
+    deadline = llGetUnixTime() + 60;
+    
+    llTextBox(ADMIN,message,adminChannel);
+}
+confirm()
+{
+    phase = 4;
+    prompt("Submit " + operation + " for " + (string)target + "?",["Submit","Cancel"]);
+}
+sendRequest()
+{
+    if (agent == NULL_KEY) { llRegionSayTo(ADMIN,0,"Configure Sparkles avatar UUID."); clear(); return; }
+    requestId = llGenerateKey();
+    string roleValue = "-";
+    if (role != NULL_KEY) roleValue = (string)role;
+    llInstantMessage(agent,"STNGRID1|" + (string)requestId
+        + "|@house_mei|" + operation + "|" + (string)target + "," + roleValue);
+    llRegionSayTo(ADMIN,0,"Request " + (string)requestId + " sent; await Sparkles private IM receipt. Outcome unverified.");
+    clear();
+}
+
+adminInput(string message)
+{
+    if(phase == 0 || llGetOwner() != ADMIN) return;
+        if (message == "Cancel") { clear(); return; }
+        if (phase == 4 && message == "Submit") { sendRequest(); return; }
+        if (phase == 1)
+        {
+            integer index = llListFindList(["Membership","Roles","Member Roles","Invite","Assign","Remove"],[message]);
+            if (index < 0) return;
+            operation = llList2String(["membership","roles","member_roles","invite","assign","remove"],index);
+            if (operation == "roles") { target = ADMIN; confirm(); return; }
+            phase = 2;
+            entry("Enter target avatar UUID, or Cancel.");
+        }
+        else if (phase == 2)
+        {
+            message = llToLower(llStringTrim(message,STRING_TRIM));
+            if (!validUUID(message)) { entry("Invalid UUID. Enter target avatar UUID, or Cancel."); return; }
+            target = (key)message;
+            if (operation == "assign" || operation == "remove")
+            {
+                phase = 3;
+                entry("Enter configured role UUID, or Cancel.");
+            }
+            else confirm();
+        }
+        else if (phase == 3)
+        {
+            message = llToLower(llStringTrim(message,STRING_TRIM));
+            if (!validUUID(message)) { entry("Invalid UUID. Enter role UUID, or Cancel."); return; }
+            role = (key)message;
+            confirm();
+        }
+
+}
 default
 {
     state_entry()
@@ -20,6 +118,9 @@ default
         llSetText("House Mei\nTouch to join or manage tags",<1,1,1>,1);
         channel=-1000000-(integer)llFrand(1000000000.0);
         llListen(channel,"",NULL_KEY,"");
+        adminChannel=channel-1;
+        llListen(adminChannel,"",ADMIN,"");
+        clear();
         lookup=llRequestUserKey(SPARKLES_NAME);
         llSetTimerEvent(10);
     }
@@ -30,6 +131,13 @@ default
         for(i=0;i<n;++i){
             key v=llDetectedKey(i);
             if(agent==NULL_KEY){llRegionSayTo(v,0,"Sparkles is not resolved. Try again.");lookup=llRequestUserKey(SPARKLES_NAME);}
+            else if(v==ADMIN && llGetOwner()==ADMIN){
+                if(phase!=0)llRegionSayTo(v,0,"Finish or cancel your current administrative request.");
+                else{
+                    phase=1;
+                    prompt("House Mei administration",["Membership","Roles","Member Roles","Invite","Assign","Remove","Cancel"]);
+                }
+            }
             else if(llSameGroup(v)&&llList2Key(llGetObjectDetails(llGetKey(),[OBJECT_GROUP]),0)!=NULL_KEY){
                 integer j=llListFindList(visitors,[v]);
                 if(j<0&&llGetListLength(visitors)<32){visitors += [v];expiry += [llGetUnixTime()+60];}
@@ -41,6 +149,8 @@ default
     }
     listen(integer ch,string name,key v,string msg)
     {
+        if(ch==adminChannel){if(v==ADMIN)adminInput(msg);return;}
+        if(v==ADMIN && llGetOwner()==ADMIN)return;
         integer j=llListFindList(visitors,[v]);
         if(ch!=channel||j<0)return;
         integer until=llList2Integer(expiry,j);
@@ -55,6 +165,7 @@ default
     }
     timer()
     {
+        if(phase!=0 && llGetUnixTime()>=deadline){clear();llRegionSayTo(ADMIN,0,"Administrative request expired.");}
         integer i;
         for(i=llGetListLength(visitors)-1;i>=0;--i)if(llList2Integer(expiry,i)<llGetUnixTime()){
             visitors=llDeleteSubList(visitors,i,i);expiry=llDeleteSubList(expiry,i,i);
