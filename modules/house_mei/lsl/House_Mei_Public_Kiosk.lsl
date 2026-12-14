@@ -1,4 +1,4 @@
-// House Mei combined terminal v0.1.5
+// House Mei combined terminal v0.1.6
 // Administrator identity is the actual touching avatar, never group membership.
 // Install as the only terminal script; do not run the legacy admin script alongside it.
 // Set object group to House Mei. Active group is a UI hint only;
@@ -143,7 +143,7 @@ default
                 if(j<0&&llGetListLength(visitors)<32){visitors += [v];expiry += [llGetUnixTime()+60];}
                 else if(j>=0)expiry=llListReplaceList(expiry,[llGetUnixTime()+60],j,j);
                 if(llListFindList(visitors,[v])>=0)
-                    llDialog(v,"Manage one House Mei tag at a time.",["Add House","Add Domme","Add Subbie","Remove House","Remove Domme","Remove Subbie","Cancel"],channel);
+                    llDialog(v,"What are you?",["Domme","Subbie","Leave HM"],channel);
             }else{send(v,"touch","");llRegionSayTo(v,0,"Check your IM from Sparkles. Once joined, activate House Mei and touch again.");}
         }
     }
@@ -156,11 +156,13 @@ default
         integer until=llList2Integer(expiry,j);
         visitors=llDeleteSubList(visitors,j,j);expiry=llDeleteSubList(expiry,j,j);
         if(llGetUnixTime()>until||msg=="Cancel"||agent==NULL_KEY)return;
-        list words=llParseString2List(msg,[" "],[]);
-        string op=llList2String(words,0);integer idx=llListFindList(names,[llList2String(words,1)]);
-        if(llGetListLength(words)!=2||idx<0||(op!="Add"&&op!="Remove"))return;
-        string action="tag_remove";if(op=="Add")action="tag_add";
-        send(v,action,","+llList2String(roles,idx));
+        if(msg=="Leave HM"){
+            llDialog(v,"To leave House Mei, open your group profile and choose Leave Group. This terminal will not eject you.",["OK"],channel);
+            return;
+        }
+        integer idx=llListFindList(names,[msg]);
+        if(idx<1)return;
+        send(v,"tag_add",","+llList2String(roles,idx));
         llRegionSayTo(v,0,"Check your IM from Sparkles for verification.");
     }
     timer()
